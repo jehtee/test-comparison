@@ -133,7 +133,8 @@ arbitrary model response clocks. Submitted tests cannot replace grading tests.
 Execution order is fixed:
 
 1. Build generators, references, checkers, and isolated pilot/tuning seed sets;
-   pass checker validation and the real-path smoke gates.
+   pass checker validation, then every subject through section 3's initial gate
+   before any reference run, probe, or tuning.
 2. Measure reference usage and run disjoint tuning, including holdouts; freeze
    one setup per model. No scored instances exist in subject-visible storage.
 3. Pilot with frozen setups and disjoint seeds; publish all exposure/results.
@@ -146,8 +147,8 @@ Execution order is fixed:
    no further resize, seed retry, or automatic calibration restart. Sponsor
    approval is required before freezing the calibrated ladder.
 4. Freeze scored instances from a reserved, unexposed seed set, validate their
-   witnesses/checks, derive final usage ceilings, repeat setup smoke checks,
-   and pass the measured schedule admission gate. Then score in fresh sessions.
+   witnesses/checks, derive final usage ceilings, and pass the measured schedule
+   admission gate. Then score in fresh sessions.
 
 Only generator/contracts freeze before tuning; tuning schemas/algorithms are
 disjoint. Pilot feedback never enters subject memory or setup selection. A
@@ -157,38 +158,34 @@ that family in a later round, never in place. Mark unanimous rungs as anchors.
 
 ## 3. Check validation and entry gates
 
-Build references and deliberate mutants from the exact starting snapshot of
-each level, not from a different completed repository. The checker must accept
-the reference, accept a distinct valid planning witness, reject the untouched
-skeleton, and reject mutants for every graded clause. Examples: overlapping
-workers, missing prerequisite, wrong conditional selection, cost overflow;
-partial batch mutation, duplicate application, wrong cancellation/version rule,
-and inconsistent restore/replay. Include malformed/missing output and grader
-crash tests. A grader crash is a test fault, never an ordinary wrong answer.
+Build references and mutants from each level's exact starting snapshot, not a
+different completed repository. Checks must accept the reference and a distinct
+valid planning witness; reject a missing, empty or incomplete plan.json for P,
+the untouched skeleton for C, and mutants for every graded clause. Examples:
+overlapping workers, missing prerequisite, wrong conditional selection, cost
+overflow; partial batch mutation, duplicate application, wrong cancellation/
+version rule and inconsistent restore/replay. Include malformed/missing output
+and grader crashes: a grader crash is a test fault, never a wrong answer.
 
 Keep clause-to-test-to-mutant coverage, actual validation output, fixture and
 checker hashes, and independent oracle cross-check results. The sponsor reviews
 ambiguous requirements and failed validation. Any changed task/check/reference
 invalidates its gate and every scored result affected by that change.
 
-Before scoring, every listed subject must load through its declared engine and
-complete a trivial real Hermes job: read a fixture, write a specified JSON
-transformation, and pass its checker. Exercise the actual session launcher,
-tools, workspace, inference route, artifact collector, grader, and notifier.
-Do this for controls too when accessible. Repeat the smoke job after tuning to
-verify the frozen setup. Fix integration faults before scoring; an unresolved
-one is a blocker, not a low model score. A smoke misunderstanding is reviewed
-by the sponsor, not used to silently remove a subject.
-
-Measure decode tokens/s using streamed generation or engine completion timing,
-excluding loading, prompt prefill, and tools. Keep counts, timing method, and
-three representative decode probes at the chosen setup, with sufficiently long
-completions to avoid startup noise. Eligibility is median decode rate at least
-15 tokens/s. Report every measurement; repeat near-threshold measurements if
-uncertainty straddles 15. If timing/token telemetry cannot support a defensible
-rate, block that eligibility decision instead of estimating from characters.
-List slow subjects as excluded with evidence, not ranked last. Controls are
-exempt. Also report actual scored-run throughput and full wall time separately.
+Directly after build/check validation, before any reference run, probe or tuning,
+every subject takes one initial gate at its recorded engine/Hermes defaults:
+load through its declared engine, read a fixture, write a specified JSON
+transformation in a trivial real-path Hermes job, and check the result. Exercise
+the actual launcher, tools, workspace, route, collector, grader and notifier.
+Measure median decode tokens/s over three sufficiently long completions within
+that job, excluding loading, prefill and tools; retain token counts and engine
+or stream timings. Resolve threshold uncertainty by repeating the measurement;
+missing defensible telemetry blocks the decision, never use character estimates.
+Below 15 tokens/s or unable to complete the job for a non-test-fault reason:
+exclude with evidence and sponsor-reviewed attribution; spend nothing further
+on that subject. Fix test faults and rerun the gate, never penalize the model.
+Accessible controls take the real-path gate but are exempt from the speed floor.
+Report scored-run decode throughput and full wall time separately.
 
 ## 4. Per-model tuning, separate from scoring
 
@@ -198,18 +195,15 @@ setup selection. Include both planning and coding jobs, and short and longer
 contexts. Reserve unseen tuning holdouts. References and mutants gate these
 checks too. Tuning outcomes are not comparison results.
 
-Discover legal context sizes, thinking settings/budgets, sampling controls,
-Hermes tool/session limits, and subagent support per model and engine. Record
-unsupported controls explicitly. Explore at least context fit versus larger
-context, available thinking modes, deterministic versus sampled decoding, and
-subagents off versus on where supported. Subagents use the same subject and
-share its aggregate resource budget; no frontier helper may solve local work.
-Use a staged search over combinations rather than claiming one global preset
-is best. Fix a common tuning budget, retain all trials, select candidates by
-check scores first and speed second, and confirm the winner on holdouts.
-Allow model-specific combinations; freeze one setup per model before scoring.
-Describe the result as best observed within the recorded search, not an
-unprovable global optimum. Apply the same procedure to controls when accessible.
+Discover context, thinking/budgets, sampling, Hermes tool/session limits and
+subagent options per engine/model; record unsupported controls. Choose six legal
+combinations maximizing option-value and pairwise coverage: context fit/larger,
+available thinking modes, deterministic/sampled decoding and subagents off/on;
+break coverage ties by published fixed option order, not trial outcomes.
+Subagents use the same subject and aggregate budget, never a frontier helper.
+Retain all trials; select by checks then speed, confirm on holdouts, and freeze
+one setup per model before scoring. Claim only best observed within this search,
+not global optimality. Apply the same procedure to accessible controls.
 
 Tuning allocation is six candidate setups, each tried on all four cells:
 planning-small, planning-large, coding-small, coding-large. Small cells match
@@ -218,7 +212,9 @@ long contexts and mixed constraints under the same family tool restrictions.
 Their schemas/algorithms remain disjoint from the scored generators. This is 24
 complete trials per model, followed by four unseen holdout trials for the
 selected setup, one per cell. Use matched fixtures across candidates; no early
-elimination before a candidate completes all four. If fewer legal combinations
+elimination before a candidate completes all four. Measure median decode rate
+for each candidate: below 15 tokens/s is ineligible (controls exempt), so the
+frozen setup's speed is known before scoring. If fewer legal combinations
 exist, test every combination and publish the reduced count. A failed holdout
 makes tuning inconclusive; no picking another setup using holdout feedback.
 
@@ -251,27 +247,23 @@ tuning and scoring. Controls use the same inputs, checks, and task budgets,
 with provider differences disclosed.
 
 State machine: queued -> loading -> ready -> running -> grading -> provisional
-outcome -> sponsor-reviewed final outcome. Journal transitions durably, show
-current job, progress, queue counts, exclusions, and unresolved faults. Resume
+outcome -> sponsor-reviewed final outcome. Durably journal transitions and all
+results-page data (section 7), including progress, setups and telemetry. Resume
 only from journaled boundaries, never count an interrupted partial attempt as
 an extra replicate or pick the best retry. A model failure proceeds to the next
 queued job. Infrastructure faults pause only the affected route, continue
 unaffected jobs, and emit an alert. Unresolved faults leave a visibly incomplete
 round, not an invented ranking.
 
-Progress monitoring distinguishes service liveness from useful progress.
-Track successful load/request transitions, prefill/decode counters, completed
-tool calls, changed submission artifacts, and checks exercised. Streaming
-thinking counts as active inference, not proof of task advancement. Heartbeats
-alone never reset the useful-progress watchdog. Calibrate adaptive inactivity
-windows from measured prefill/decode/tool baselines per route and phase, with
-published safety margins and a minimum observation window. Detect no advancing
-tokens/counters, hung tools, repeated identical failing tool calls, and repeated
-no-op cycles. Probe route health before attribution, cancel the process tree,
-flush evidence, and continue. Test detection with injected hangs and looping
-agents. Do not stop a normally progressing model merely because a fixed wall
-clock elapsed. Endless thinking is a useful-progress question for this watchdog,
-not a reason to derive generation limits from the eligibility speed floor.
+Track load/request transitions, prefill/decode counters, completed tools, changed
+artifacts and checks. Calibrate inactivity windows per route/phase from measured
+baselines with published safety margins; heartbeats alone never reset them.
+Detect stopped counters, hung tools and repeated no-op/failing tool cycles;
+probe route health, cancel the process tree, preserve evidence and continue.
+Test with injected hangs/loops. When tokens keep streaming but nothing else
+advances, generation continues only to its generation ceiling; a ceiling hit
+goes to sponsor review under section 8, not automatic failure. No fixed wall
+clock stops a normally progressing run.
 
 Persist raw prompts, complete Hermes messages/tool events, errors, stream usage,
 settings, seeds, model identity, timestamps, workspace/submission hashes,
@@ -283,10 +275,10 @@ Git contains manifests, compact check evidence, classifications and rationale,
 setup/throughput summaries, and results pages, not workspaces or bulk artifacts.
 Redact secrets.
 
-Notification delivery is a gate: test the configured owner channel and record
-delivery acknowledgment. Send start, fault/stall, round-complete, and
-round-stopped notifications with counts and report location. A failed delivery
-is visible in the journal and retried; it never masquerades as a notified stop.
+Notification delivery is a gate: test the owner channel and record delivery
+confirmation from the channel, not a reply by the owner. Send start, fault/stall,
+round-complete and round-stopped notices with counts and report location. Journal
+and retry failed deliveries; never claim an undelivered stop was notified.
 
 ## 6. Outcomes and sponsor adjudication
 
@@ -320,31 +312,37 @@ The family score is the median of three replicate totals; spread is maximum
 minus minimum. Report all three totals and their range.
 
 A score gap counts only when its absolute median difference is strictly larger
-than BOTH models' spreads. Otherwise label it unresolved by three replicates,
-not a demonstrated ordering. Publish pairwise comparisons and uncertainty
-bands; do not force non-transitive comparisons into a strict league table.
-Uncertain nonzero score gaps remain unresolved; exact score-rank ties go to
-higher median scored-run decode tokens/s.
+than BOTH models' spreads; otherwise the pair is tied on score. Rank per kind
+by counted score gaps, ordering tied pairs by higher median scored-run decode
+tokens/s; mark every speed-decided ordering. Speed never overrides a counted
+gap. Publish pairwise comparisons and spreads; if pairwise rules form a cycle,
+show the conflict rather than inventing a consistent total order. Equal speeds
+remain tied. Report differing planning/coding rankings, not an overall rank.
 
-Each round's results page includes all listed subjects (including exclusions),
-controls alongside but outside local ranks, every family, three scores, spread,
-per-level outcomes, setup and revision, throughput measurements, end-to-end
-latency, faults/retries, evidence references, and missing cells. Compare family
-orderings only where pairwise gaps are supported. If planning and coding order
-differ, say so; if evidence is insufficient, say that. No forced overall rank.
-The sponsor's short findings note reviews rankings, failures, and limitations.
-Results pages, manifests, and that note belong in git in later steps; no commit
-is made as part of this design request.
+One live results page per round reads only the runner's journal, never drives
+the run, and refreshes automatically throughout execution. It shows:
+- A visual map of every model × kind × rung × replicate, including controls,
+  with states: not run, running, pass, model failure, test fault, pending sponsor
+  review, excluded. Loading/grading remain running with the phase shown.
+- Results so far: three scores, median and spread, per-kind rankings with
+  speed-decided orderings marked, tokens/s and setup/revision per model, controls
+  alongside outside local ranks, exclusions, latency, faults/retries and evidence.
+  Incomplete scores/rankings are provisional and missing cells remain visible.
+- Current model, task, replicate, elapsed time, last progress and the queue.
+At round end, freeze and commit this same page as the per-round results page,
+not a second report. Commit manifests and the sponsor's findings note reviewing
+rankings, failures and limitations too, in later steps; no commit in this step.
 
 ## 8. Two-day envelope and one-change rounds
 
 GPT-6.1-Sol (openai-codex), the non-subject builder, produces the complete
 Hermes reference runs on unscored instances of every rung and all four tuning
-cells after checker validation and before subject tuning. These are usage
-samples, not the deterministic grading oracle. Repeat affected reference runs
+cells after the initial gate and before subject tuning. These are usage samples,
+not the deterministic grading oracle. Repeat affected reference runs
 after the one allowed resize, before scored fixtures/ceilings are frozen.
-Probe supported subject thinking modes on disjoint tuning instances without an
-experimental token ceiling; use the progress watchdog and record hard limits.
+Probe supported thinking modes on disjoint tuning instances with initial
+generation ceilings derived from completed references using the fourfold rule
+below; record hard limits and refer every ceiling hit to sponsor review.
 For each tuning cell, B is four times the largest completed aggregate token
 usage across builder references and subject probes/trials, including thinking
 and subagents. Raise B when observations require it; censored samples cannot
