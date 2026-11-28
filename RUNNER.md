@@ -84,14 +84,17 @@ both --board-folder and --results-url remain required and board delivery remains
 fail-closed. This exception does not authorize tuning, pilot or scored rounds;
 their notification requirements remain fail-closed.
 
-Initial gates switch and identify
-subjects through inferctl and use provider adlerbot through the real Hermes SDK.
-Worker status and meaningful_chunks telemetry are collected from worker-result.json.
-Exact served identity, tool/write/collection contracts and three sufficiently
-long decode measurements are checked; missing measurements require review.
+Initial gates switch and identify subjects through inferctl and use provider
+adlerbot through the real Hermes SDK for the trivial job. Job instrumentation
+retains requests/chunks/usage but never computes admission speed. Separately,
+comparison.probes requests exactly three direct-host no-tools plain streamed
+completions while the same process is loaded. Each asks for at least 512 tokens,
+with a 768-token cap. Raw request JSON, SSE, per-line monotonic timestamps and
+usage are retained under probe-1..3. Rate is (server completion_tokens - 1) /
+(last token time - first token time). Exactly three defensible rates are required
+for the median; missing measurements are explicit open test faults. Engine logs
+are diagnostic evidence only, never a timing fallback. inferctl confirms identity
+before the job and after the probes. Subject faults do not halt the roster.
 Test faults and monitor pending-review results are not subject exclusions.
-The attempted MLX engine-log fallback is not live-validated: observed Prompt
-Cache entries are not a defensible generation-end boundary. Do not admit a
-subject using that fallback or superseded batch-A stream rates; see INITIAL-GATE.md.
 Results and workspaces are not interchangeable: only reviewed results enter git;
 workspaces, runtime logs and other generated artifacts remain outside the repo.

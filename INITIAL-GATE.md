@@ -1,83 +1,93 @@
 Initial gate report — November 28, 2026
 
-Status: BLOCKED / PARTIAL. The requested all-nine gate is not complete.
-No subject has an accepted three-completion decode median. No tuning, pilot,
-reference or scored work was started. No rankings follow from these attempts.
+Status: ALL-NINE ATTEMPTS COMPLETE; admission remains blocked by open test faults.
+Four subjects are in, none out, five test faults still open. All nine real jobs
+and 27 separate speed requests were attempted. There are 24 valid samples and
+eight defensible medians; Flash-Next has no rate. No tuning or scoring occurred.
 
-Scope and delivery
+Measurement and evidence
 
-The sponsor authorized local-only notices for this initial gate, not rounds.
-Local receipts were appended/read back through LocalSink. They are not delivery
-to the owner. Board integration and LAN serving remain owner blockers; neither
-was worked around. Tuning, pilot and scored notifications remain fail-closed.
+The in-job speed route and engine-log fallback were deleted, not repaired a
+third time. Commit 35e2015 implements three separate direct-host plain streamed
+OpenAI-compatible completions per subject: no tools, at least 512 output tokens
+requested, max_tokens=768, streamed server usage. All 24 valid responses report
+768 completion tokens. The rate is (server completion_tokens - 1) divided by
+the first-to-last meaningful content/reasoning receive interval, excluding
+loading/prefill. Usage-only and finish-only chunks do not define endpoints.
+The gate uses the median of exactly three valid samples and the 15 tokens/s floor.
 
-Real execution
+E: /Users/sherlock/.hermes/artifacts/test-comparison/initial-gate-20261128T112302Z-direct
 
-Models were switched through inferctl with the specified token-file argument;
-identity came from inferctl server. Inference used Hermes's adlerbot provider,
-the real isolated workspace, read/write brokers, collector and grader.
-No credential contents were read. No inferctl/host sandbox refusal occurred.
+Each E/NN retains requests, raw SSE, monotonic byte/line timing, usage, job
+events, worker results and collected workspace evidence. final-evidence-audit.py
+replayed all 27 retained streams, recomputed the 24 rates/eight medians, and
+checked every collected plan against its fixture. Missing Flash samples stay
+null. evidence-sha256.json pins 244 evidence files; the git result pins its hash.
 
-Two retained batches:
+Earlier invalid batches remain evidence only, not measurements or exclusions:
 A: /Users/sherlock/.hermes/artifacts/test-comparison/initial-gate-20261128T104000Z
 B: /Users/sherlock/.hermes/artifacts/test-comparison/initial-gate-20261128T110403Z
 
-Batch A used source commit b7b3d26. Buffered tool arguments exposed a test fault:
-first-to-last stream timing did not span all generated tokens. Its eligibility
-and speed claims are superseded and must not be used. Batch A was stopped;
-Mistral had confirmed identity and a running worker, but no completed result.
-
-A repair was committed as aa4ae33 and batch B reran Laguna, Devstral and KAT.
-The repair rejects complete-JSON first tool deltas as first-token boundaries,
-and attempted engine-log timing instead. Live evidence invalidated its assumed
-MLX generation-end marker: Prompt Cache entries are emitted at request setup,
-not a trustworthy response-end boundary. The sequential parser rejected the
-observed logs. Laguna and KAT consequently have no defensible long measurements.
-The implementation's engine timing is NOT live-validated and must not be used
-for admission until repaired. Passing synthetic parser tests did not prove that
-engine contract. Batch B was stopped before its Mistral switch completed.
-
-After two failed measurement approaches, execution stopped rather than trying
-a third. No comparison.gates or comparison.runtime process remained at the
-final process check. Remaining gates are blocked by this unresolved test fault,
-not excluded for model behavior. Both batches and original reports are retained.
-
 Results
 
-Subject | Identity confirmed | Job result | Median decode tokens/s | Verdict | Evidence
-TensorFold/Laguna-S-2.1-MLX-4bit | yes | 3/3 transformations accepted | N/A | test fault | B/01
-mlx-community/Devstral-Small-2-24B-Instruct-2512-4bit | yes | 0/3; textual pseudo-tool response | N/A | out (protocol; sponsor review) | B/02
-mlx-community/KAT-Coder-V2.5-Dev-OptiQ-4bit | yes | 3/3 transformations accepted | N/A | test fault | B/03
-mlx-community/Mistral-Small-4-119B-2603-4bit | yes, before only | interrupted for test fault; no completed result | N/A | test fault | A/04; B/04
-mlx-community/Qwen3.8-27B-4bit | no | not run; blocked by test fault | N/A | test fault | B
-mlx-community/Qwen3.8-Flash-Next-4bit | no | not run; blocked by test fault | N/A | test fault | B
-mlx-community/gemma-4-31b-it-4bit | no | not run; blocked by test fault | N/A | test fault | B
-mlx-community/gpt-oss-120b-MXFP4-Q8 | no | not run; blocked by test fault | N/A | test fault | B
-inkling-2-mini | no | not run; blocked by test fault | N/A | test fault | B
+Rates below are rounded to three decimals; machine-readable results retain full
+precision. Job counts are transformations accepted, not worker exit status.
 
-Devstral's repeated failure is independent of the timing fault: the transcript
-contains an executed bench_read followed by ordinary assistant text beginning
-bench_write[ARGS], finish_reason=stop, rather than an executed bench_write.
-worker-result.json records completed execution and gate_stages=0. Its failure
-and evidence were written to gate-result.json and the journal before advancing.
-The one long textual response in B measured 24.118515784934193 tokens/s over
-826 completion tokens; that is NOT the required median of three. The raw report
-labels its single-sample median numerically; this report deliberately does not.
-Exact default-path model-versus-parser attribution still needs sponsor review;
-there was no model-specific configuration or parser repair in these attempts.
+Subject | Job | Three rates (tokens/s) | Median | Verdict | Evidence
+TensorFold/Laguna-S-2.1-MLX-4bit | 3/3 | 45.366, 45.383, 45.334 | 45.366 | in | E/01
+mlx-community/Devstral-Small-2-24B-Instruct-2512-4bit | 0/3 | 23.867, 22.709, 23.182 | 23.182 | test fault still open | E/02
+mlx-community/KAT-Coder-V2.5-Dev-OptiQ-4bit | 3/3 | 65.743, 66.840, 66.613 | 66.613 | in | E/03
+mlx-community/Mistral-Small-4-119B-2603-4bit | 0/3 | 58.814, 58.631, 58.665 | 58.665 | test fault still open | E/04
+mlx-community/Qwen3.8-27B-4bit | 3/3 | 20.659, 21.105, 21.221 | 21.105 | in | E/05
+mlx-community/Qwen3.8-Flash-Next-4bit | 0/3 | N/A, N/A, N/A | N/A | test fault still open | E/06
+mlx-community/gemma-4-31b-it-4bit | 3/3 | 18.075, 17.997, 17.905 | 17.997 | in | E/07
+mlx-community/gpt-oss-120b-MXFP4-Q8 | 0/3 | 59.365, 59.049, 59.020 | 59.049 | test fault still open | E/08
+inkling-2-mini | 3/3 | 55.368, 52.706, 59.914 | 55.368 | test fault still open | E/09
 
-Verification and provenance
+Attribution and remaining faults
 
-97 system-Python tests passed in 30.315 seconds; git diff --check passed before
-the repair commit. Live reruns, not unit tests, established the remaining fault.
-Machine-readable reviewed results and evidence hashes:
-results/initial-gate-20261128.json
-Only result records enter git. Workspaces, conversations and runtime logs stay
-at the external evidence paths above. Nothing was pushed.
+Devstral: E/02/events.jsonl and conversation.json show an executed bench_read,
+then a second assistant response containing textual bench_write[ARGS], no
+structured write, finish_reason=stop, and zero accepted stages. inferctl's
+supported operational logs do not expose pre-parser generated tokens; neither
+the current nor retained historical evidence establishes whether [TOOL_CALLS]
+was generated before that text. Its absence after parsing is not proof of model
+omission. Attribution is a TEST FAULT STILL OPEN, not model failure; no guessed
+parser/request repair was made. See E/attribution-review.json and E/02 engine logs.
 
-Required before resuming
+Mistral-Small-4: ten structured calls, five incorrect writes independently
+rejected by the exact comparator, zero accepted stages. No current textual
+marker leak; historical marker attribution remains open under the same raw-token
+standard. See E/04/events.jsonl, worker-result.json and retained engine logs.
 
-Establish a defensible decode measurement contract, repair the collector and
-rerun affected gates before accepting any subject or continuing the roster.
-Do not treat pending_review as admission, incomplete gates as model failures,
-or the old eligible labels as accepted results. Step 3 remains incomplete.
+Flash-Next: E/06/loading-log.txt records "Model type qwen4_exp not supported."
+The switch failed; a permitted direct-module alternative attempted the real job
+and all three probes, all failing HTTP404 generation. Stable reported model/PID
+is not successful serving. See E/06/blocked-route-attempt.json and probe evidence.
+
+GPT-OSS: Harmony tool/channel syntax arrived as assistant content; no tool ran.
+Raw pre-parser attribution is unavailable. The controller's out_protocol is
+retained as raw_gate, not adopted as a model exclusion. See E/08/events.jsonl
+and conversation.json.
+
+inkling-2-mini: exact model/engine reported before/after, but inferctl supplies
+no numeric Ollama PID. The bounded direct alternative completed 3/3 stages and
+all three probes; it did not supply the full controller watchdog or clear
+identity admission. See E/09/blocked-route-attempt.json and alternative-*.txt.
+
+Identity and verification
+
+inferctl identity was retained before/after every subject, including both
+blocked-route alternatives. The eight MLX identities reported stable exact
+model/engine/numeric PID; Flash's loader still failed. Ollama PID admission was
+not waived. The original full-identity replay failed and remains preserved;
+the separate successful final audit explicitly leaves admission_complete=false.
+
+96 system-Python tests passed again after these reports in 31.241 seconds;
+E/final-automated-tests.txt retains the output. The git record also pins the
+earlier 96-test, 31.116-second run. git diff --check passed.
+Machine-readable reviewed results: results/initial-gate-20261128.json.
+Only result records enter git; artifacts remain external. Nothing was pushed.
+Local-only notices apply to this initial gate only and do not prove owner
+delivery. Later tuning, pilot and scored notices remain fail-closed. No host
+installation/storage, global Hermes configuration or other profile was changed.
