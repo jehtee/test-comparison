@@ -1,0 +1,25 @@
+#!/usr/bin/env python3
+"""Launch repository module with the installed Hermes dependency generation."""
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+
+launcher = os.environ.get("COMPARISON_HERMES") or shutil.which("hermes")
+if not launcher:
+    raise SystemExit("Installed Hermes launcher not found")
+command = json.loads(subprocess.check_output(
+    [launcher, "--print-runtime-command"], text=True))
+if len(command) != 4 or command[1:3] != ["-I", "-c"]:
+    raise SystemExit("Unsupported Hermes launcher: no verified isolated bootstrap")
+bootstrap, marker, entry = command[3].rpartition("runpy.run_module(")
+if not marker or not entry.startswith("'hermes_cli.main',"):
+    raise SystemExit("Unsupported Hermes bootstrap entry point")
+root = str(Path(__file__).resolve().parents[1])
+module = sys.argv[1] if len(sys.argv) > 1 else "comparison.runtime"
+if module not in {"comparison.runtime", "comparison.discover_runtime"}:
+    raise SystemExit("Unapproved runtime module")
+command[3] = bootstrap + f"sys.path.insert(0, {root!r}); runpy.run_module({module!r}, run_name='__main__')"
+os.execv(command[0], command + sys.argv[2:])

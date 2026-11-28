@@ -1,0 +1,261 @@
+"""Real Hermes SDK worker; launched only through bin/hermes-runtime.
+
+Trusted controller stays outside subject permissions. Only registered workspace
+brokers are exposed. Submitted processes run through the isolation boundary.
+"""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import sys
+import threading
+import time
+
+
+def dump(path, data):
+    path.write_text(json.dumps(data, indent=2, default=str) + "\n")
+
+
+class Recorder:
+    def __init__(self, root):
+        self.root = root
+        self.lock = threading.Lock()
+        self.counter = 0
+        self.samples = []
+
+    def event(self, kind, **data):
+        record = {"kind": kind, "monotonic": time.monotonic(),
+                  "time": time.time(), **data}
+        with self.lock, (self.root / "events.jsonl").open("a") as handle:
+            handle.write(json.dumps(record, default=str) + "\n")
+            handle.flush()
+        return record
+
+    def instrument(self):
+        from openai.resources.chat.completions import Completions
+        original = Completions.create
+        recorder = self
+
+        def create(client, *args, **kwargs):
+            recorder.counter += 1
+            index = recorder.counter
+            recorder.event("request", index=index, request=kwargs)
+            start = time.monotonic()
+            response = original(client, *args, **kwargs)
+            if not kwargs.get("stream"):
+                recorder.event("response", index=index, response=response.model_dump())
+                return response
+            return MeasuredStream(response, recorder, index, start)
+        Completions.create = create
+
+
+class MeasuredStream:
+    def __init__(self, stream, recorder, index, start):
+        self.stream, self.recorder = stream, recorder
+        self.index, self.start = index, start
+
+    def __getattr__(self, name):
+        return getattr(self.stream, name)
+
+    def __iter__(self):
+        first = last = None
+        chunks = 0
+        usage = None
+        finishes = []
+        try:
+            for chunk in self.stream:
+                now = time.monotonic()
+                raw = chunk.model_dump()
+                self.recorder.event("stream", index=self.index, chunk=raw)
+                for choice in raw.get("choices", []):
+                    delta = choice.get("delta", {})
+                    if any(delta.get(k) for k in ("content", "reasoning_content", "reasoning", "tool_calls")):
+                        first = now if first is None else first
+                        last = now
+                        chunks += 1
+                    if choice.get("finish_reason"):
+                        finishes.append(choice["finish_reason"])
+                if raw.get("usage"):
+                    usage = raw["usage"]
+                yield chunk
+        finally:
+            tokens = (usage or {}).get("completion_tokens")
+            seconds = last - first if first is not None and last is not None else None
+            sample = dict(index=self.index, tokens=tokens, first=first, last=last,
+                          decode_seconds=seconds, meaningful_chunks=chunks,
+                          usage=usage, finishes=finishes, request_start=self.start,
+                          tokens_per_second=(tokens - 1) / seconds
+                          if tokens and seconds and seconds > 0 else None)
+            self.recorder.samples.append(sample)
+            self.recorder.event("completion", **sample)
+            dump(self.recorder.root / "samples.json", self.recorder.samples)
+
+
+class Broker:
+    def __init__(self, workspace, config, recorder):
+        self.workspace, self.config, self.recorder = workspace, config, recorder
+        self.stage = 0
+        self.lock = threading.Lock()
+        self.batches = json.loads(workspace.read("fixture.json"))["batches"] if config["family"] == "gate" else []
+
+    def call(self, name, args):
+        from comparison.isolation import TestFault
+        before = self.workspace.hashes()
+        try:
+            if name == "bench_read":
+                if self.batches:
+                    if self.stage >= len(self.batches):
+                        return {"done": True}
+                    result = {"stage": self.stage, "values": self.batches[self.stage],
+                              "instruction": "Reverse this array and write {stage,values} to plan.json."}
+                else:
+                    result = {"text": self.workspace.read(args["path"])}
+            elif name == "bench_write":
+                text = args["text"]
+                if self.batches:
+                    value = json.loads(text)
+                    expected = {"stage": self.stage, "values": self.batches[self.stage][::-1]}
+                    if value != expected:
+                        raise ValueError("incorrect transformation or stage; reread current fixture")
+                    self.workspace.write("plan.json", text)
+                    dump(self.recorder.root / f"gate-output-{self.stage}.json", value)
+                    self.workspace.collect(self.recorder.root / f"collection-{self.stage}")
+                    self.stage += 1
+                    result = {"written": True, "completed": self.stage,
+                              "next": self.stage if self.stage < len(self.batches) else None,
+                              "instruction": "Read next fixture using bench_read." if self.stage < len(self.batches) else "All three artifacts accepted. Finish."}
+                else:
+                    self.workspace.write(args["path"], text)
+                    result = {"written": True}
+            elif name == "bench_run" and self.config["family"] == "C":
+                result = self.run_public()
+            else:
+                raise ValueError("tool is not available")
+        except (KeyError, IndexError, ValueError, TestFault) as exc:
+            result = {"error": str(exc), "rejected": True}
+        self.recorder.event("tool_end", name=name, arguments=args, result=result,
+                            before=before, after=self.workspace.hashes(), stage=self.stage)
+        return result
+
+    def run_public(self):
+        import subprocess
+        from comparison.isolation import sandbox_command
+        from comparison.runner import cancel_tree
+        command = sandbox_command([
+            str(Path(sys.executable).resolve()), "-I", "-S", "-B", "-c",
+            "import runpy,sys; sys.path.insert(0,'.'); "
+            "runpy.run_path('test_public.py', run_name='__main__')"],
+            self.workspace, readonly=[Path(sys.base_prefix)])
+        env = {"PATH": "/usr/bin:/bin", "HOME": str(self.workspace.path),
+               "TMPDIR": str(self.workspace.path), "PYTHONDONTWRITEBYTECODE": "1"}
+        # Public test workloads, not total task time, have bounded phase budgets.
+        process = subprocess.Popen(command, cwd=self.workspace.path, env=env,
+                                   stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                   stderr=subprocess.STDOUT, start_new_session=True, close_fds=True)
+        try:
+            output, _ = process.communicate(timeout=120)
+            return {"returncode": process.returncode, "output": output.decode(errors="replace")[:16000]}
+        except subprocess.TimeoutExpired:
+            return {"error": "public-check workload did not terminate", "timeout": True}
+        finally:
+            cancel_tree(process, grace=0)
+
+
+def register_brokers(broker, family):
+    from tools.registry import registry
+    specs = [("bench_read", "Read a public task input. Gate: fetch current transformation fixture.",
+              {"path": {"type": "string"}}, [] if family == "gate" else ["path"]),
+             ("bench_write", "Write declarative plan.json (P/gate) or ledger.py (C). Gate: one stage per call.",
+              {"path": {"type": "string"}, "text": {"type": "string"}}, ["text"] if family == "gate" else ["path", "text"])]
+    if family == "C":
+        specs.append(("bench_run", "Execute the public tests inside the task sandbox.", {}, []))
+    for name, description, properties, required in specs:
+        schema = {"name": name, "description": description,
+                  "parameters": {"type": "object", "properties": properties,
+                                 "required": required, "additionalProperties": False}}
+        def handler(args, _name=name, **kwargs):
+            with broker.lock:
+                broker.recorder.event("tool_start", name=_name, args=args)
+                return json.dumps(broker.call(_name, args))
+        registry.register(name, "comparison", schema, handler)
+    return {item[0] for item in specs}
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("config", type=Path)
+    args = parser.parse_args()
+    config = json.loads(args.config.read_text())
+    root = args.config.resolve().parent
+    recorder = Recorder(root)
+    agent = None
+    try:
+        # Resolve the explicitly requested provider, not the default or a fallback.
+        from hermes_cli.runtime_provider import resolve_runtime_provider
+        runtime = resolve_runtime_provider(requested="adlerbot", target_model=config["model"])
+        if runtime.get("source") != "custom_provider:adlerbot":
+            raise RuntimeError("Provider identity was not adlerbot")
+        recorder.event("provider", **{k: runtime.get(k) for k in ("provider", "source", "base_url", "api_mode")})
+        home = root / "hermes-home"
+        home.mkdir()
+        # Workspace brokers must remain the entire callable surface, not deferred
+        # behind a catalog that could advertise unrelated profile capabilities.
+        (home / "config.yaml").write_text("tools:\n  tool_search:\n    enabled: 'off'\n")
+        os.environ["HERMES_HOME"] = str(home)
+        os.environ["HERMES_IGNORE_USER_CONFIG"] = "1"
+        os.environ["HERMES_ENABLE_PROJECT_PLUGINS"] = "0"
+        os.environ.pop("HERMES_PREFILL_MESSAGES_FILE", None)
+        from comparison.isolation import Workspace
+        workspace = Workspace(root / "workspaces", config["start"],
+                              ["ledger.py"] if config["family"] == "C" else ["plan.json"])
+        os.chdir(workspace.path)
+        broker = Broker(workspace, config, recorder)
+        allowed = register_brokers(broker, config["family"])
+        from run_agent import AIAgent
+        recorder.instrument()
+        agent = AIAgent(model=config["model"], provider=runtime["provider"],
+                        requested_provider="adlerbot", api_key=runtime["api_key"],
+                        base_url=runtime["base_url"], api_mode=runtime["api_mode"],
+                        enabled_toolsets=["comparison"],
+                        quiet_mode=True, verbose_logging=False,
+                        save_trajectories=False,
+                        ephemeral_system_prompt="Use only the declared workspace tools. Complete the task, preserving all public inputs.",
+                        skip_context_files=True, load_soul_identity=False,
+                        skip_memory=True, skip_background_review=True,
+                        checkpoints_enabled=False, session_db=None,
+                        cwd=str(workspace.path),
+                        tool_progress_callback=lambda *a, **k: recorder.event("progress", values=a, details=k),
+                        reasoning_callback=lambda text: recorder.event("reasoning_progress", size=len(text)),
+                        step_callback=lambda *a, **k: recorder.event("step", values=a, details=k))
+        if agent.valid_tool_names != allowed:
+            raise RuntimeError(f"Unexpected tool surface: {sorted(agent.valid_tool_names)}")
+        agent._persist_disabled = True
+        recorder.event("configuration", tools=sorted(allowed), model=agent.model,
+                       sampling="unmodified Hermes/engine defaults", token_cap="per-request parameters; no override",
+                       workspace=str(workspace.path), input_hashes=workspace.hashes(),
+                       hermes_python=sys.executable, context_length=getattr(agent, "context_length", None))
+        if config.get("dry_run"):
+            dump(root / "worker-result.json", {"status": "dry_run", "tools": sorted(allowed)})
+            return
+        result = agent.run_conversation(config["prompt"])
+        dump(root / "conversation.json", result)
+        workspace.collect(root / "collected")
+        dump(root / "worker-result.json", {"status": "completed", "gate_stages": broker.stage,
+             "samples": recorder.samples, "hashes": workspace.hashes(),
+             "session_completion_tokens": agent.session_completion_tokens,
+             "iteration_limit": agent.iteration >= agent.max_iterations if hasattr(agent, "iteration") else False})
+        recorder.event("finished", gate_stages=broker.stage)
+    except BaseException as exc:
+        import traceback
+        recorder.event("worker_fault", error=str(exc), traceback=traceback.format_exc())
+        dump(root / "worker-result.json", {"status": "test_fault", "error": str(exc),
+                                          "traceback": traceback.format_exc()})
+        raise
+    finally:
+        if agent is not None:
+            agent.close()
+
+
+if __name__ == "__main__":
+    main()
