@@ -1,4 +1,4 @@
-"""Initial eligibility gates only: no ladders, reference runs, probes or scoring."""
+"""Initial eligibility jobs and separate speed probes; no tuning or scoring."""
 import argparse
 import hashlib
 import json
@@ -140,26 +140,29 @@ def assess(root, batches, before, after):
         path = root / f'collection-{stage}' / 'plan.json'
         tools_ok = tools_ok and path.exists() and json.loads(path.read_text()) == {
             'stage': stage, 'values': batch[::-1]}
-    measurements = [s for s in result['samples']
-                    if (s.get('tokens') or 0) >= 512
-                    and s.get('tokens_per_second') and s.get('meaningful_chunks', 0) >= 2]
-    # No selection for speed: take the first three qualifying complete responses.
-    samples = measurements[:3]
-    speeds = [s['tokens_per_second'] for s in samples]
-    median = statistics.median(speeds) if speeds else None
+    samples = json.loads((root / 'probe-samples.json').read_text())
+    speeds = [s.get('tokens_per_second') for s in samples]
+    complete = len(speeds) == 3 and all(
+        isinstance(speed, (int, float)) and speed > 0 and not s.get('faults')
+        for speed, s in zip(speeds, samples))
+    median = statistics.median(speeds) if complete else None
     same_process = before['pid'] == after['pid'] and before['engine'] == after['engine']
     if not same_process:
         raise RuntimeError('served process changed during gate; cannot attribute result')
-    if not tools_ok:
+    ambiguous_protocol = not tools_ok and any(
+        name in before['model'] for name in ('Devstral', 'Mistral-Small-4'))
+    if ambiguous_protocol or not complete:
+        outcome = 'test_fault'
+    elif not tools_ok:
         outcome = 'out_protocol'
-    elif len(samples) != 3 or min(speeds) < 15 <= max(speeds):
-        outcome = 'pending_review'
     elif median is not None and median < 15:
         outcome = 'out_speed'
     else:
         outcome = 'eligible'
     return {'gate': outcome, 'tokens_per_second': median, 'samples': samples,
-            'all_samples': result['samples'], 'tools_ok': tools_ok,
+            'job_samples': result['samples'], 'tools_ok': tools_ok,
+            'attribution': ('test fault still open: no pre-parser engine token evidence'
+                            if ambiguous_protocol else 'no ambiguous protocol exclusion'),
             'same_process': same_process, 'identity_before': before, 'identity_after': after,
             'review': 'provisional; sponsor reviews every exclusion', 'evidence': str(root)}
 
@@ -173,6 +176,7 @@ def run_gate(root, model, journal, notifier):
     controller(root, 'switch', 'switch', '--engine', engine, model)
     load_seconds = time.monotonic() - began
     before = telemetry(root, 'identity-before', model)
+    controller(root, 'engine-log-before', 'log', '--lines', '200')
     # Initial-gate bootstrap allowance, not a task wall-clock timeout. Normal
     # runs require per-model phase calibration from this retained evidence.
     allowance = max(300, load_seconds * 3)
@@ -206,17 +210,30 @@ def run_gate(root, model, journal, notifier):
                                 progress, health, notifier=notifier, poll=1)
     progress()  # Retain substantive final counters even if the actor exited between polls.
     dump(root / 'monitor-result.json', monitored)
+    controller(root, 'engine-log-after-job', 'log', '--lines', '200')
+    # Probes are independent of the Hermes job and always run, even on failure.
+    with (root / 'probe-worker.log').open('w') as log:
+        probes = subprocess.run([str(REPO / 'bin/hermes-runtime'), 'comparison.probes',
+                                 str(root / 'config.json')], cwd=REPO,
+                                stdout=log, stderr=subprocess.STDOUT, close_fds=True)
+    dump(root / 'probe-worker-result.json', {'returncode': probes.returncode})
+    if not (root / 'probe-samples.json').exists():
+        dump(root / 'probe-samples.json', [])
     after = telemetry(root, 'identity-after', model)
     if isinstance(monitored, str):
         gate = {'pending_review': 'pending_review', 'test_fault': 'test_fault',
                 'model_failure': 'out_protocol'}[monitored]
-        report = {'gate': gate, 'tokens_per_second': None,
+        probe_samples = json.loads((root / 'probe-samples.json').read_text())
+        rates = [s.get('tokens_per_second') for s in probe_samples]
+        median = statistics.median(rates) if len(rates) == 3 and all(rates) else None
+        report = {'gate': gate, 'tokens_per_second': median, 'samples': probe_samples,
                   'monitor': monitored, 'identity_before': before, 'identity_after': after,
                   'review': 'provisional; requires sponsor adjudication', 'evidence': str(root)}
     elif monitored == 0:
         report = assess(root, batches, before, after)
         runner.transition(attempt, 'grading')
-        outcome = {'eligible': 'pass', 'pending_review': 'pending_review'}.get(report['gate'], 'model_failure')
+        outcome = {'eligible': 'pass', 'pending_review': 'pending_review',
+                   'test_fault': 'test_fault'}.get(report['gate'], 'model_failure')
         runner.outcome(attempt, outcome, evidence=report)
     else:
         runner.outcome(attempt, 'test_fault', returncode=monitored, logfile=str(root / 'worker.log'))
@@ -281,7 +298,15 @@ def run_subjects(root, journal, notifier):
             while destination.exists():
                 retry += 1
                 destination = root / f'{index:02d}-retry-{retry}'
-            report = run_gate(destination, model, journal, notifier)
+            try:
+                report = run_gate(destination, model, journal, notifier)
+            except Exception as exc:
+                # A subject fault must not prevent later subjects being attempted.
+                report = {'gate': 'test_fault', 'tokens_per_second': None,
+                          'error': str(exc), 'evidence': str(destination)}
+                dump(destination / 'gate-result.json', report)
+                notifier.send('fault/stall', step='subject-fault', model=model,
+                              error=str(exc))
             dump(destination / 'sources.json', sources)
             reports[model] = report
             dump(root / 'gate-summary.json', reports)

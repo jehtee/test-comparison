@@ -177,10 +177,22 @@ every subject takes one initial gate at its recorded engine/Hermes defaults:
 load through its declared engine, read a fixture, write a specified JSON
 transformation in a trivial real-path Hermes job, and check the result. Exercise
 the actual launcher, tools, workspace, route, collector, grader and notifier.
-Measure median decode tokens/s over three sufficiently long completions within
-that job, excluding loading, prefill and tools; retain token counts and engine
-or stream timings. Resolve threshold uncertainty by repeating the measurement;
-missing defensible telemetry blocks the decision, never use character estimates.
+While each subject remains loaded, separately request exactly three direct-host
+OpenAI-compatible plain streamed chat completions with no tools, each asking for
+at least 512 output tokens (768-token cap). These initial speed probes are part
+of the entry gate, not tuning or ladder probes. Retain request JSON, raw SSE,
+monotonic receive timestamps and server usage. For each complete response use
+(server completion_tokens - 1) / (last token time - first token time), excluding
+loading and prefill. Use the median of exactly three defensible samples; never
+select a subset or use character estimates. A short response, missing usage or
+buffered/nonmeasurable interval is an explicit open test fault, not an invented
+rate. Job streams and engine-log markers are not speed measurement routes.
+Confirm inferctl engine/model/PID identity before and after every subject.
+Continue the full roster despite subject failures; do not begin tuning/scoring.
+For ambiguous Devstral/Mistral textual calls, only pre-parser raw engine token
+evidence can distinguish a generated-but-stripped [TOOL_CALLS] marker (test fault)
+from a never-generated marker (model failure). If unavailable, attribution stays
+test fault still open; post-parser text alone cannot justify exclusion.
 Below 15 tokens/s or unable to complete the job for a non-test-fault reason:
 exclude with evidence and sponsor-reviewed attribution; spend nothing further
 on that subject. Fix test faults and rerun the gate, never penalize the model.

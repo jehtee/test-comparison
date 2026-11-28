@@ -22,8 +22,10 @@ class GateContracts(unittest.TestCase):
     def fixture(self, speeds=(20, 21, 22)):
         (self.root / 'worker-result.json').write_text(json.dumps(
             {'status': 'completed', 'gate_stages': 3,
-             'samples': [{'tokens': 700, 'tokens_per_second': speed,
-                          'meaningful_chunks': 700} for speed in speeds]}))
+             'samples': [{'tokens': 700}]}))
+        (self.root / 'probe-samples.json').write_text(json.dumps(
+            [{'tokens': 700, 'tokens_per_second': speed, 'faults': [],
+              'meaningful_chunks': 700} for speed in speeds]))
         batches = [['a', 'b']] * 3
         for stage in range(3):
             directory = self.root / f'collection-{stage}'
@@ -38,21 +40,47 @@ class GateContracts(unittest.TestCase):
         self.assertEqual(report['gate'], 'out_speed')
         self.assertEqual(report['tokens_per_second'], 13)
 
-    def test_straddling_floor_is_not_a_model_exclusion(self):
+    def test_exact_three_probe_median_decides_floor(self):
         batches = self.fixture((14, 15, 16))
         self.assertEqual(assess(self.root, batches, self.identity,
-                                self.identity)['gate'], 'pending_review')
+                                self.identity)['gate'], 'eligible')
 
     def test_missing_telemetry_is_not_protocol_failure(self):
         batches = self.fixture(())
         report = assess(self.root, batches, self.identity, self.identity)
-        self.assertEqual(report['gate'], 'pending_review')
+        self.assertEqual(report['gate'], 'test_fault')
         self.assertIsNone(report['tokens_per_second'])
 
     def test_identity_change_is_a_test_fault(self):
         batches = self.fixture()
         with self.assertRaises(RuntimeError):
             assess(self.root, batches, self.identity, dict(self.identity, pid=456))
+
+    def test_four_samples_cannot_be_selected_down_to_three(self):
+        batches = self.fixture((20, 21, 22, 23))
+        report = assess(self.root, batches, self.identity, self.identity)
+        self.assertEqual(report['gate'], 'test_fault')
+        self.assertIsNone(report['tokens_per_second'])
+
+    def test_job_speeds_cannot_substitute_for_probes(self):
+        batches = self.fixture(())
+        result = json.loads((self.root / 'worker-result.json').read_text())
+        result['samples'] = [{'tokens_per_second': 100, 'tokens': 700}] * 3
+        (self.root / 'worker-result.json').write_text(json.dumps(result))
+        self.assertIsNone(assess(self.root, batches, self.identity,
+                               self.identity)['tokens_per_second'])
+
+    def test_mistral_protocol_attribution_remains_open_without_raw_tokens(self):
+        batches = self.fixture()
+        result = json.loads((self.root / 'worker-result.json').read_text())
+        result['gate_stages'] = 0
+        (self.root / 'worker-result.json').write_text(json.dumps(result))
+        for name in ('Devstral', 'Mistral-Small-4'):
+            served = dict(self.identity, model=name)
+            report = assess(self.root, batches, served, served)
+            self.assertEqual(report['gate'], 'test_fault')
+            self.assertEqual(report['tokens_per_second'], 21)
+            self.assertIn('no pre-parser', report['attribution'])
 
     def test_chunk_ceiling_and_cross_phase_tool_loops(self):
         watchdog = Watchdog({'decode': [1], 'tool': [1]}, 2, 8, loop_limit=3)
@@ -238,6 +266,7 @@ class GateNotificationContracts(unittest.TestCase):
         def switch(*args):
             self.assertEqual(notifier.send.call_args.kwargs['step'], 'before-subject')
         with patch('comparison.gates.controller', side_effect=switch), \
+                patch('comparison.gates.subprocess.run', return_value=Mock(returncode=0)), \
                 patch('comparison.gates.telemetry', return_value=identity), \
                 patch('comparison.gates.Runner'), \
                 patch('comparison.gates.monitor_process', return_value=0), \
@@ -251,6 +280,7 @@ class GateNotificationContracts(unittest.TestCase):
         served = {'pid': 123, 'engine': 'synthetic', 'model': 'synthetic-subject'}
         journal = Mock()
         with patch('comparison.gates.controller'), \
+                patch('comparison.gates.subprocess.run', return_value=Mock(returncode=0)), \
                 patch('comparison.gates.telemetry', return_value=served), \
                 patch('comparison.gates.Runner'), \
                 patch('comparison.gates.monitor_process', return_value='test_fault'), \
