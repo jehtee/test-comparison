@@ -1,5 +1,11 @@
 Step 3 report — November 28, 2026
 
+Update: the sponsor-authorized local-only initial gate was attempted and rerun.
+It remains blocked by a live decode-telemetry test fault; see INITIAL-GATE.md
+and results/initial-gate-20261128.json for the current partial results. The
+NOT RUN roster and no-model-calls statements below describe this earlier report,
+not the subsequent attempts. Board delivery and LAN serving remain owner blockers.
+
 Decision: BLOCKED, not complete. Local build/self-tests pass. The owner delivery,
 home-network service and all-nine real initial-gate acceptance criteria have not
 been established. No eligibility or ranking claims follow from these tests.

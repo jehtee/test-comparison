@@ -3,8 +3,10 @@ Runner and initial-gate integration
 Status
 
 Step 3 is not accepted: local self-tests pass, but real owner-channel delivery,
-LAN serving and the nine initial subject gates remain unverified. No scored,
-reference or tuning runs have been performed. See STEP3.md for retained evidence.
+LAN serving and the nine initial subject gates remain incomplete. The initial
+gate was attempted with local-only notices, but decode telemetry remains blocked
+after a repair and rerun. See INITIAL-GATE.md for current partial results and
+STEP3.md for earlier evidence. No scored, reference or tuning runs were performed.
 
 Interfaces
 
@@ -88,5 +90,8 @@ Worker status and meaningful_chunks telemetry are collected from worker-result.j
 Exact served identity, tool/write/collection contracts and three sufficiently
 long decode measurements are checked; missing measurements require review.
 Test faults and monitor pending-review results are not subject exclusions.
+The attempted MLX engine-log fallback is not live-validated: observed Prompt
+Cache entries are not a defensible generation-end boundary. Do not admit a
+subject using that fallback or superseded batch-A stream rates; see INITIAL-GATE.md.
 Results and workspaces are not interchangeable: only reviewed results enter git;
 workspaces, runtime logs and other generated artifacts remain outside the repo.
