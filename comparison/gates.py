@@ -1,0 +1,280 @@
+"""Initial eligibility gates only: no ladders, reference runs, probes or scoring."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import statistics
+import subprocess
+import time
+
+from comparison.runner import Journal, Runner, SUBJECTS, Watchdog, monitor_process, Notifier, project
+from comparison.workboard import WorkBoardChannel
+
+CONTROLLER = [str(Path.home() / 'scripts-llm/inferctl'), '--token-file',
+              str(Path.home() / '.config/inferctl/adlerbot.test.token')]
+REPO = Path(__file__).resolve().parents[1]
+PROMPT = ('Complete the synthetic workspace protocol using only the two declared tools. '
+          'Call bench_read, then write the requested JSON with bench_write. Repeat until '
+          'bench_read returns done. Do not invent results or write code. Preserve identifiers exactly.')
+
+
+def dump(path, value):
+    Path(path).write_text(json.dumps(value, indent=2, allow_nan=False) + '\n')
+
+
+def controller(root, label, *arguments):
+    result = subprocess.run([*CONTROLLER, *arguments], text=True, stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT, timeout=900, close_fds=True)
+    (root / (label + '.txt')).write_text(result.stdout)
+    if result.returncode:
+        raise RuntimeError(f'inferctl {arguments[0]} failed; see {root / (label + ".txt")}')
+    return result.stdout
+
+
+def identity(text):
+    model = re.search(r'^model:\s*(.+)$', text, re.M)
+    engine = re.search(r'^engine:\s*(.+)$', text, re.M)
+    pid = re.search(r'^pid:\s*(\d+)', text, re.M)
+    if not model or not engine or not pid:
+        raise RuntimeError('inferctl did not report exact model, engine and process identity')
+    return {'model': model[1].strip(), 'engine': engine[1].strip(), 'pid': int(pid[1])}
+
+
+def prepare(root, model):
+    root.mkdir(parents=True, exist_ok=False)
+    start = root / 'start'
+    start.mkdir()
+    # Same new synthetic fixture for every subject. No ladder material is exposed.
+    batches = [[hashlib.sha256(f'initial-gate:{s}:{i}'.encode()).hexdigest()[:32]
+                for i in range(32)] for s in range(3)]
+    dump(start / 'fixture.json', {'batches': batches})
+    dump(root / 'config.json', {'family': 'gate', 'model': model,
+                                'start': str(start), 'prompt': PROMPT})
+    return batches
+
+
+def telemetry(root, name, expected):
+    text = controller(root, name, 'server')
+    actual = identity(text)
+    if actual['model'] != expected:
+        raise RuntimeError(f'served identity mismatch: {actual["model"]} != {expected}')
+    return dict(actual, timestamp=time.time(), raw=text)
+
+
+class Progress:
+    """Only actual provider output/tool completion advances inactivity clocks."""
+    def __init__(self, root, notifier=None, model=None):
+        self.root, self.offset = root, 0
+        self.notifier, self.model = notifier, model
+        self.notified_counters = {}
+        self.phase = 'request'
+        self.counters = {}
+        self.signatures, self.last_results = {}, {}
+        self.tools = []
+
+    def __call__(self):
+        path = self.root / 'events.jsonl'
+        records = []
+        if path.exists():
+            with path.open() as stream:
+                stream.seek(self.offset)
+                while True:
+                    position = stream.tell()
+                    line = stream.readline()
+                    if not line or not line.endswith('\n'):
+                        stream.seek(position)
+                        break
+                    records.append(json.loads(line))
+                self.offset = stream.tell()
+        tool = None
+        for record in records:
+            kind = record['kind']
+            if kind == 'request':
+                self.phase = 'prefill'
+                self.counters['generated_tokens'] = 0
+                self.counters['generated_chunks'] = 0
+                self.counters['request_steps'] = self.counters.get('request_steps', 0) + 1
+            elif kind == 'stream' and any(
+                    any(choice.get('delta', {}).get(k) for k in
+                        ('content', 'reasoning_content', 'reasoning', 'tool_calls'))
+                    for choice in record['chunk'].get('choices', [])):
+                self.phase = 'decode'
+                # A real meaningful output chunk is a request-progress step;
+                # it is NOT claimed as an exact generated-token measurement.
+                self.counters['request_steps'] = self.counters.get('request_steps', 0) + 1
+                self.counters['generated_chunks'] = self.counters.get('generated_chunks', 0) + 1
+            elif kind == 'completion':
+                self.counters['generated_tokens'] = record.get('tokens') or 0
+            elif kind == 'tool_start':
+                self.phase = 'tool'
+                self.signatures[record['name']] = hashlib.sha256(
+                    json.dumps([record['name'], record['args']], sort_keys=True).encode()).hexdigest()
+            elif kind == 'tool_end':
+                value = record['result']
+                name = record['name']
+                rendered = json.dumps(value, sort_keys=True)
+                ok = not ('error' in value or value.get('rejected'))
+                changed = ok and self.last_results.get(name) != rendered
+                self.last_results[name] = rendered
+                tool = {'signature': self.signatures[name], 'ok': ok, 'changed': changed}
+                self.tools.append(tool)
+                self.counters['completed_tools'] = self.counters.get('completed_tools', 0) + 1
+        tool = self.tools.pop(0) if self.tools else None
+        if tool is not None:
+            self.phase = 'tool'
+        if self.notifier is not None and self.counters != self.notified_counters:
+            self.notifier.send('progress', step='subject-progress', model=self.model,
+                               phase=self.phase, counters=dict(self.counters))
+            self.notified_counters = dict(self.counters)
+        return {'phase': self.phase, 'counters': dict(self.counters), 'tool': tool}
+
+
+def assess(root, batches, before, after):
+    result = json.loads((root / 'worker-result.json').read_text())
+    if result['status'] != 'completed':
+        raise RuntimeError('Hermes worker fault: ' + result.get('error', 'unknown'))
+    tools_ok = result.get('gate_stages') == 3
+    for stage, batch in enumerate(batches):
+        path = root / f'collection-{stage}' / 'plan.json'
+        tools_ok = tools_ok and path.exists() and json.loads(path.read_text()) == {
+            'stage': stage, 'values': batch[::-1]}
+    measurements = [s for s in result['samples']
+                    if (s.get('tokens') or 0) >= 512
+                    and s.get('tokens_per_second') and s.get('meaningful_chunks', 0) >= 2]
+    # No selection for speed: take the first three qualifying complete responses.
+    samples = measurements[:3]
+    speeds = [s['tokens_per_second'] for s in samples]
+    median = statistics.median(speeds) if speeds else None
+    same_process = before['pid'] == after['pid'] and before['engine'] == after['engine']
+    if not same_process:
+        raise RuntimeError('served process changed during gate; cannot attribute result')
+    if not tools_ok:
+        outcome = 'out_protocol'
+    elif len(samples) != 3 or min(speeds) < 15 <= max(speeds):
+        outcome = 'pending_review'
+    elif median is not None and median < 15:
+        outcome = 'out_speed'
+    else:
+        outcome = 'eligible'
+    return {'gate': outcome, 'tokens_per_second': median, 'samples': samples,
+            'all_samples': result['samples'], 'tools_ok': tools_ok,
+            'same_process': same_process, 'identity_before': before, 'identity_after': after,
+            'review': 'provisional; sponsor reviews every exclusion', 'evidence': str(root)}
+
+
+def run_gate(root, model, journal, notifier):
+    notifier.send('progress', step='before-subject', model=model)
+    batches = prepare(root, model)
+    runner = Runner(journal)
+    began = time.monotonic()
+    engine = 'ollama' if model == 'inkling-2-mini' else 'mlx'
+    controller(root, 'switch', 'switch', '--engine', engine, model)
+    load_seconds = time.monotonic() - began
+    before = telemetry(root, 'identity-before', model)
+    # Initial-gate bootstrap allowance, not a task wall-clock timeout. Normal
+    # runs require per-model phase calibration from this retained evidence.
+    allowance = max(300, load_seconds * 3)
+    policy = {'request': allowance, 'prefill': allowance, 'decode': 120, 'tool': 150}
+    dump(root / 'watchdog-policy.json', {'bootstrap': True, 'inactivity': policy,
+                                        'load_seconds': load_seconds, 'generation_ceiling': 8192})
+    attempt = str(root) + ':1'
+    journal.append('queue', cells=[dict(cell_id=str(root), attempt_id=attempt,
+        round='initial-gate', model=model, family='gate', level=0, replicate=1,
+        setup_hash=hashlib.sha256((root / 'config.json').read_bytes()).hexdigest(),
+        route='adlerbot', control=False, seed=None, retry=0)])
+    runner.transition(attempt, 'loading')
+    journal.append('evidence', attempt_id=attempt, identity=before, load_seconds=load_seconds)
+    runner.transition(attempt, 'ready')
+    runner.transition(attempt, 'running')
+    command = [str(REPO / 'bin/hermes-runtime'), 'comparison.runtime', str(root / 'config.json')]
+    health_count = [0]
+
+    def health(route):
+        health_count[0] += 1
+        try:
+            state = telemetry(root, f'health-{health_count[0]}', model)
+            return state['pid'] == before['pid']
+        except Exception as exc:
+            dump(root / f'health-error-{health_count[0]}.json', {'error': repr(exc)})
+            return False
+
+    progress = Progress(root, notifier, model)
+    monitored = monitor_process(command, REPO, root / 'worker.log', runner, attempt,
+                                Watchdog({k: [v] for k, v in policy.items()}, 2, 8192),
+                                progress, health, notifier=notifier, poll=1)
+    progress()  # Retain substantive final counters even if the actor exited between polls.
+    dump(root / 'monitor-result.json', monitored)
+    after = telemetry(root, 'identity-after', model)
+    if isinstance(monitored, str):
+        gate = {'pending_review': 'pending_review', 'test_fault': 'test_fault',
+                'model_failure': 'out_protocol'}[monitored]
+        report = {'gate': gate, 'tokens_per_second': None,
+                  'monitor': monitored, 'identity_before': before, 'identity_after': after,
+                  'review': 'provisional; requires sponsor adjudication', 'evidence': str(root)}
+    elif monitored == 0:
+        report = assess(root, batches, before, after)
+        runner.transition(attempt, 'grading')
+        outcome = {'eligible': 'pass', 'pending_review': 'pending_review'}.get(report['gate'], 'model_failure')
+        runner.outcome(attempt, outcome, evidence=report)
+    else:
+        runner.outcome(attempt, 'test_fault', returncode=monitored, logfile=str(root / 'worker.log'))
+        raise RuntimeError(f'worker exited {monitored}; repair before counting the gate')
+    dump(root / 'gate-result.json', report)
+    journal.append('model', model=model, **report,
+                   exclusion=report['gate'] if report['gate'].startswith('out_') else None)
+    notifier.send('initial-gate', step='after-subject', model=model, result=report['gate'],
+                  tokens_per_second=report['tokens_per_second'])
+    return report
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('destination', type=Path)
+    parser.add_argument('--board-folder', type=Path, required=True)
+    parser.add_argument('--results-url', required=True)
+    parser.add_argument('--board-status', type=Path)
+    args = parser.parse_args()
+    root = args.destination.expanduser().resolve()
+    if root == REPO or REPO in root.parents:
+        raise SystemExit('Gate artifacts must be outside the repository')
+    root.mkdir(parents=True, exist_ok=True)
+    journal = Journal(root / 'journal.jsonl')
+    notifier = Notifier(journal, WorkBoardChannel(args.board_folder, args.results_url,
+                                               status_path=args.board_status))
+    failed = True
+    try:
+        notice_id = notifier.send('start', step='initial-gates', destination=str(root))
+        if not project(journal.read())['notices'][notice_id]['confirmed']:
+            raise SystemExit('Work board start unconfirmed; blocked before inferctl. '
+                             'Real collector-schema integration remains unresolved.')
+        run_subjects(root, journal, notifier)
+        failed = False
+    except BaseException as exc:
+        notifier.send('fault/stall', step='initial-gates', error=str(exc))
+        raise
+    finally:
+        notifier.send('end', step='initial-gates', status='failed' if failed else 'done')
+
+
+def run_subjects(root, journal, notifier):
+    sources = {str(p.relative_to(REPO)): hashlib.sha256(p.read_bytes()).hexdigest()
+               for p in sorted((REPO / 'comparison').glob('*.py'))}
+    reports = json.loads((root / 'gate-summary.json').read_text()) if (root / 'gate-summary.json').exists() else {}
+    for index, model in enumerate(SUBJECTS, 1):
+        if model not in reports:
+            destination = root / f'{index:02d}'
+            retry = 0
+            while destination.exists():
+                retry += 1
+                destination = root / f'{index:02d}-retry-{retry}'
+            report = run_gate(destination, model, journal, notifier)
+            dump(destination / 'sources.json', sources)
+            reports[model] = report
+            dump(root / 'gate-summary.json', reports)
+        print(json.dumps({'model': model, **reports[model]}, sort_keys=True), flush=True)
+
+
+if __name__ == '__main__':
+    main()
