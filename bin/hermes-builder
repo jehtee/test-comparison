@@ -1,0 +1,4 @@
+#!/bin/sh
+# Hermes as this project's builder: the owner-chosen non-subject model.
+# Hermes's global default (the Adlerbot host) stays untouched; pass any other hermes args.
+exec hermes -m gpt-6.1-sol --provider openai-codex "$@"
