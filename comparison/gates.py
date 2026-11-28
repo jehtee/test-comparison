@@ -9,7 +9,7 @@ import statistics
 import subprocess
 import time
 
-from comparison.runner import Journal, Runner, SUBJECTS, Watchdog, monitor_process, Notifier, project
+from comparison.runner import Journal, LocalSink, Runner, SUBJECTS, Watchdog, monitor_process, Notifier, project
 from comparison.workboard import WorkBoardChannel
 
 CONTROLLER = [str(Path.home() / 'scripts-llm/inferctl'), '--token-file',
@@ -232,21 +232,33 @@ def run_gate(root, model, journal, notifier):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('destination', type=Path)
-    parser.add_argument('--board-folder', type=Path, required=True)
-    parser.add_argument('--results-url', required=True)
+    parser.add_argument('--local-notices', action='store_true',
+                        help='initial gates only: confirm notices in a local-only sink')
+    parser.add_argument('--board-folder', type=Path)
+    parser.add_argument('--results-url')
     parser.add_argument('--board-status', type=Path)
     args = parser.parse_args()
+    if args.local_notices:
+        if any(value is not None for value in
+               (args.board_folder, args.results_url, args.board_status)):
+            parser.error('--local-notices cannot be combined with board options')
+    elif args.board_folder is None or args.results_url is None:
+        parser.error('--board-folder and --results-url are required without --local-notices')
     root = args.destination.expanduser().resolve()
     if root == REPO or REPO in root.parents:
         raise SystemExit('Gate artifacts must be outside the repository')
     root.mkdir(parents=True, exist_ok=True)
     journal = Journal(root / 'journal.jsonl')
-    notifier = Notifier(journal, WorkBoardChannel(args.board_folder, args.results_url,
-                                               status_path=args.board_status))
+    channel = (LocalSink(root / 'local-notices.jsonl') if args.local_notices else
+               WorkBoardChannel(args.board_folder, args.results_url,
+                                status_path=args.board_status))
+    notifier = Notifier(journal, channel)
     failed = True
     try:
         notice_id = notifier.send('start', step='initial-gates', destination=str(root))
         if not project(journal.read())['notices'][notice_id]['confirmed']:
+            if args.local_notices:
+                raise SystemExit('Local start notice unconfirmed; blocked before inferctl.')
             raise SystemExit('Work board start unconfirmed; blocked before inferctl. '
                              'Real collector-schema integration remains unresolved.')
         run_subjects(root, journal, notifier)

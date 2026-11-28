@@ -141,6 +141,73 @@ class GateNotificationContracts(unittest.TestCase):
                 self.assertEqual(error.exception.code, 2)
                 controller.assert_not_called()
 
+    def test_cli_local_notices_runs_subjects_with_local_only_receipts(self):
+        argv = ['comparison.gates', str(self.destination), '--local-notices']
+        with patch('sys.argv', argv), \
+                patch('comparison.gates.WorkBoardChannel') as board, \
+                patch('comparison.gates.controller') as controller, \
+                patch('comparison.gates.monitor_process') as monitor, \
+                patch('comparison.gates.run_subjects') as subjects:
+            main()
+        subjects.assert_called_once()
+        root, journal, notifier = subjects.call_args.args
+        self.assertEqual(root, self.destination)
+        self.assertIs(notifier.journal, journal)
+        board.assert_not_called()
+        controller.assert_not_called()
+        monitor.assert_not_called()
+        records = journal.read()
+        notices = [e['data'] for e in records if e['kind'] == 'notice']
+        deliveries = [e['data'] for e in records if e['kind'] == 'delivery']
+        received = Journal(self.destination / 'local-notices.jsonl').read()
+        self.assertEqual([n['notice_kind'] for n in notices], ['start', 'end'])
+        self.assertEqual(notices[-1]['payload']['status'], 'done')
+        self.assertEqual(len(deliveries), len(notices))
+        self.assertEqual(len(received), len(notices))
+        for notice, delivery, receipt in zip(notices, deliveries, received):
+            self.assertEqual(receipt['kind'], 'received')
+            self.assertEqual(receipt['data'], notice)
+            self.assertEqual(delivery['id'], notice['id'])
+            self.assertIs(delivery['confirmed'], True)
+            self.assertEqual(delivery['channel'], 'local-only')
+            self.assertEqual(delivery['receipt'], receipt['hash'])
+        self.assertFalse(self.board.exists())
+
+    def test_cli_local_notices_rejects_every_board_option_before_side_effects(self):
+        for options in (['--board-folder', str(self.board)],
+                        ['--results-url', self.url],
+                        ['--board-status', str(self.root / 'status.json')],
+                        self.argv()[2:]):
+            with self.subTest(options=options), \
+                    patch('sys.argv', ['comparison.gates', str(self.destination),
+                                       '--local-notices'] + options), \
+                    patch('comparison.gates.WorkBoardChannel') as board, \
+                    patch('comparison.gates.LocalSink') as local, \
+                    patch('comparison.gates.controller') as controller, \
+                    patch('comparison.gates.run_subjects') as subjects:
+                with self.assertRaises(SystemExit) as error:
+                    main()
+                self.assertEqual(error.exception.code, 2)
+                board.assert_not_called()
+                local.assert_not_called()
+                controller.assert_not_called()
+                subjects.assert_not_called()
+                self.assertFalse(self.destination.exists())
+
+    def test_cli_local_notices_unconfirmed_still_blocks_subjects(self):
+        with patch('sys.argv', ['comparison.gates', str(self.destination), '--local-notices']), \
+                patch('comparison.gates.LocalSink.deliver', side_effect=OSError('synthetic failure')), \
+                patch('comparison.gates.run_subjects') as subjects, \
+                patch('comparison.gates.controller') as controller:
+            with self.assertRaisesRegex(SystemExit, 'Local start notice unconfirmed'):
+                main()
+        subjects.assert_not_called()
+        controller.assert_not_called()
+        deliveries = [e['data'] for e in Journal(self.destination / 'journal.jsonl').read()
+                      if e['kind'] == 'delivery']
+        self.assertTrue(deliveries)
+        self.assertTrue(all(d['confirmed'] is False for d in deliveries))
+
     def test_progress_appends_only_on_substantive_counter_changes(self):
         notifier = Notifier(Journal(self.root / 'journal.jsonl'),
                             WorkBoardChannel(self.board, self.url))

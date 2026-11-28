@@ -64,11 +64,25 @@ IMPORTANT: the current receipt matcher is a strict synthetic-test protocol,
 not a verified implementation of the owner's collector status schema. Unknown
 status fails closed. A local append/readback is not owner delivery. Until the
 real collector status schema can be inspected in an authorized environment,
-this adapter cannot establish that the owner received a notice. The CLI blocks
-before inferctl or inference when its start notice is unconfirmed. It does not
-currently wait for a minute-cadence real collector to acknowledge a new start.
+this adapter cannot establish that the owner received a notice. In board mode,
+the CLI blocks before inferctl or inference when its start notice is unconfirmed.
+It does not currently wait for a minute-cadence real collector to acknowledge a
+new start.
 
-After verified notification integration, initial gates switch and identify
+Sponsor-authorized exception for initial eligibility gates only:
+
+python3 -m comparison.gates ARTIFACT_DIRECTORY --local-notices
+
+This explicit option uses the existing LocalSink at
+ARTIFACT_DIRECTORY/local-notices.jsonl. Receipts in journal.jsonl are marked
+channel=local-only: durable local append/readback, not owner-channel delivery.
+An unconfirmed local start still blocks before inferctl. --local-notices cannot
+be combined with --board-folder, --results-url or --board-status. Without it,
+both --board-folder and --results-url remain required and board delivery remains
+fail-closed. This exception does not authorize tuning, pilot or scored rounds;
+their notification requirements remain fail-closed.
+
+Initial gates switch and identify
 subjects through inferctl and use provider adlerbot through the real Hermes SDK.
 Worker status and meaningful_chunks telemetry are collected from worker-result.json.
 Exact served identity, tool/write/collection contracts and three sufficiently
