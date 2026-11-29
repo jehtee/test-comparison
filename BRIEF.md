@@ -24,10 +24,10 @@ The tasks are only a means to that ranking. They can be artificial. A good task 
 | mlx-community/KAT-Coder-V2.5-Dev-OptiQ-4bit | MLX |
 | mlx-community/Mistral-Small-4-119B-2603-4bit | MLX |
 | mlx-community/Qwen3.8-27B-4bit | MLX |
-| mlx-community/Qwen3.8-Flash-Next-4bit | MLX |
 | mlx-community/gemma-4-31b-it-4bit | MLX |
 | mlx-community/gpt-oss-120b-MXFP4-Q8 | MLX |
 | inkling-2-mini | Ollama |
+| qwen3.8-flash-next:125b-mlx | Ollama |
 
 A model below 15 tokens/s on the inference host is out.
 
