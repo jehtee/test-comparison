@@ -1,8 +1,8 @@
 # Step 4 tuning status
 
-Status: stopped before pilot — TypeError: '>=' not supported between instances of 'int' and 'NoneType'
+Status: stopped before pilot — TestFault: within-route worker stopped; review monitor evidence: pending_review
 All outcomes are provisional; sponsor adjudications have not been fabricated.
-Evidence: `/Users/sherlock/.hermes/artifacts/test-comparison/tuning-20261129-metadata`
+Evidence: `/Users/sherlock/.hermes/artifacts/test-comparison/tuning-20261129-metadata-retry1`
 
 ## Frozen setups
 
@@ -17,6 +17,7 @@ Evidence: `/Users/sherlock/.hermes/artifacts/test-comparison/tuning-20261129-met
 
 | Attempt | Provisional result | Evidence |
 |---|---|---|
-| /Users/sherlock/.hermes/artifacts/test-comparison/tuning-20261129-metadata/subject-0/search-0-planning-small:1 | test_fault | /Users/sherlock/.hermes/artifacts/test-comparison/tuning-20261129-metadata/subject-0/search-0-planning-small |
+| /Users/sherlock/.hermes/artifacts/test-comparison/tuning-20261129-metadata-retry1/subject-0/search-0-planning-small:1 | pass | /Users/sherlock/.hermes/artifacts/test-comparison/tuning-20261129-metadata-retry1/subject-0/search-0-planning-small |
+| /Users/sherlock/.hermes/artifacts/test-comparison/tuning-20261129-metadata-retry1/subject-0/search-0-planning-large:1 | pending_review | /Users/sherlock/.hermes/artifacts/test-comparison/tuning-20261129-metadata-retry1/subject-0/search-0-planning-large |
 
 No pilot or scored run was started. Raw evidence remains outside git.
