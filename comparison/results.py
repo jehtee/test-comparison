@@ -1,13 +1,15 @@
-"""Journal-only, read-only live results. Run with python -m comparison.results."""
+"""Scoring, ranking and read-only journal access; page.py owns rendering."""
 import hashlib
-import html
+
 import json
 import math
 import os
 from pathlib import Path
 import statistics
-import sys
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import time
+from datetime import datetime, timezone
+
 from typing import Any
 import fcntl
 
@@ -137,110 +139,11 @@ def summary(events) -> dict[str, Any]:
         queue=[c for c in state["cells"].values() if c.get("state") == "queued"])
 
 
-def _text(value):
-    return html.escape(str(value), quote=True)
 
 
-def _details(label, value):
-    return ("<details><summary>" + _text(label) + "</summary><pre>" +
-            _text(json.dumps(value, ensure_ascii=False, sort_keys=True, indent=2)) +
-            "</pre></details>")
 
 
-def render(events) -> str:
-    """Return a self-contained HTML page; arbitrary journal data is text only."""
-    data = summary(events)
-    out = ['<!doctype html><html lang="en"><head><meta charset="utf-8">',
-        '<meta http-equiv="refresh" content="5"><meta name="viewport" content="width=device-width">',
-        '<title>Comparison results</title><style>',
-        'body{font:14px system-ui;margin:20px;background:#10151d;color:#e6edf3}',
-        'table{border-collapse:collapse;margin-bottom:18px}th,td{border:1px solid #526071;padding:6px}',
-        'pre{white-space:pre-wrap;overflow-wrap:anywhere}details{margin:5px 0}',
-        '.pass{background:#154c35}.model_failure{background:#6b2635}',
-        '.running{background:#25466c}.test_fault{background:#614623}',
-        '.pending_review,.provisional{background:#563e68}.excluded{background:#393e46}',
-        '.matrix{overflow-x:auto}.muted{color:#abb7c5}</style></head><body>',
-        '<h1>Live comparison results</h1>',
-        '<p>Read-only journal view · refresh 5 seconds. No inference or run control.</p>',
-        '<p>States: not run; running (loading/ready/running/grading); pass; model failure; ',
-        'test fault; pending sponsor review; excluded. Provisional outcomes are not final.</p>',
-        '<p>Scores count every passed rung independently. Missing/fault/pending cells are ',
-        'unresolved, not scored failures. Partial totals are lower bounds.</p>']
-    out.append('<p>Journal-observed elapsed seconds: ' + _text(data['elapsed']) +
-               ' · queued cells: ' + _text(len(data['queue'])) +
-               ' · active cells: ' + _text(len(data['current'])) + '</p>')
-    out.append(_details('Current model / task / replicate / last progress', data['current']))
-    out.append(_details('Persisted queue (paused routes remain visible)', data['queue']))
-    out.append(_details('Route pauses / notices and delivery confirmations',
-                        {k: data['state'][k] for k in ('paused', 'notices')}))
-    for family in ('P', 'C'):
-        comparison = data['comparisons'][family]
-        out.append('<h2>' + family + ' results ' +
-                   ('(provisional — incomplete)' if not comparison['complete'] else '(complete)') + '</h2>')
-        out.append('<table><tr><th>Model</th><th>Replicate totals / 16</th><th>Median</th>'
-                   '<th>Spread / range</th><th>Scored decode tokens/s</th><th>Status</th></tr>')
-        for model in MODELS:
-            stat = data['stats'][family][model]
-            status = ('control — outside local ranks' if model in CONTROLS else 'local subject')
-            status += ('; excluded' if stat['excluded'] else
-                       '; final' if stat['complete'] else '; incomplete / provisional')
-            values = [model, stat['totals'], stat['median'],
-                      str(stat['spread']) + ' / ' + str(stat['range']),
-                      stat['decode_tps'] if stat['decode_tps'] is not None else 'unavailable', status]
-            out.append('<tr>' + ''.join('<td>' + _text(v) + '</td>' for v in values) + '</tr>')
-        out.append('</table>')
-        if comparison['cycles']:
-            out.append('<p>Pairwise cycle/conflict — no total order: ' +
-                       _text(', '.join(comparison['cycles'])) + '</p>')
-        if comparison['unanimous']:
-            out.append('<p>Unanimous/non-discriminating family: ranking invalid.</p>')
-        if comparison['final_tiers'] is None:
-            out.append('<p>No final local ranks. Pairwise comparisons below are '
-                       'provisional when required cells are incomplete.</p>')
-        else:
-            out.append(_details('Final local ordering layers (pairwise rules remain authoritative)',
-                                comparison['final_tiers']))
-        out.append('<p>Score gap counts only if strictly greater than BOTH spreads; '
-                   'otherwise higher median scored-run decode speed decides, if available. '
-                   'Controls are excluded. No cross-family overall ranking.</p>')
-        out.append(_details('Pairwise counted gaps / speed-decided ordering / ties', comparison['pairs']))
-        out.append(_details('Unanimous rung anchors', comparison['anchors']))
-    for model in MODELS:
-        out.append('<h2>' + _text(model) + (' (control)' if model in CONTROLS else '') + '</h2>')
-        out.append(_details('Gate results / frozen setup / revision / exclusion evidence',
-                            data['models'].get(model, {'status': 'not recorded'})))
-        for family in ('P', 'C'):
-            out.append('<h3>' + family + ' full rung × replicate matrix</h3><div class="matrix">'
-                       '<table><tr><th>Rung</th><th>Replicate 1</th><th>Replicate 2</th>'
-                       '<th>Replicate 3</th></tr>')
-            for level, row in enumerate(data['matrix'][model][family], 1):
-                out.append('<tr><th>' + family + str(level) + '</th>')
-                for cell in row:
-                    display = cell['display']
-                    css = display if display in {'pass', 'model_failure', 'running',
-                        'test_fault', 'pending_review', 'excluded'} else 'provisional'
-                    title = display.replace('_', ' ')
-                    if cell.get('state') == 'provisional':
-                        title += ' (provisional; pending sponsor review)'
-                    if display == 'running':
-                        title += ' (' + str(cell['phase']) + ')'
-                    if cell.get('duplicate_cells'):
-                        title += ' — ambiguous duplicate cells'
-                    out.append('<td class="' + css + '">' + _text(title))
-                    if cell.get('cell_id'):
-                        attempts = [data['state']['attempts'].get(a, {}) for a in cell.get('attempts', [])]
-                        out.append(_details('Cell / setup / latency / evidence / retries',
-                                            {'cell': cell, 'attempts': attempts}))
-                    out.append('</td>')
-                out.append('</tr>')
-            out.append('</table></div>')
-    out.append('<h2>Complete journal evidence</h2><p>All paths and URLs are inert text; '
-               'no journal content is executed or fetched. Gate measurements do not substitute '
-               'for scored-run speed. Elapsed time spans recorded timestamps, not a fabricated clock.</p>')
-    for event in data['events']:
-        out.append(_details(str(event.get('seq', '?')) + ' · ' + str(event.get('kind', '?')), event))
-    out.append('</body></html>')
-    return ''.join(out)
+
 
 
 def read_events(path):
@@ -272,48 +175,4 @@ def read_events(path):
     return events
 
 
-def main(argv=None):
-    args = list(sys.argv[1:] if argv is None else argv)
-    if len(args) > 2:
-        raise SystemExit('usage: python3 -m comparison.results [127.0.0.1 [PORT]]')
-    host = args[0] if args else '127.0.0.1'
-    try:
-        port = int(args[1] if len(args) > 1 else os.environ.get('PORT', '18080'))
-    except ValueError as exc:
-        raise SystemExit('PORT must be an integer in 18080..18089') from exc
-    if host != '127.0.0.1' or not 18080 <= port <= 18089:
-        raise SystemExit('Only 127.0.0.1 and ports 18080..18089 are permitted')
-    path = Path(os.environ.get('DATA', '.')) / 'journal.jsonl'
 
-    class Handler(BaseHTTPRequestHandler):
-        def do_GET(self):
-            if self.path not in ('/', '/index.html'):
-                self.send_error(404)
-                return
-            try:
-                body, status = render(read_events(path)), 200
-            except Exception as exc:
-                body = render([]).replace('</body>', '<h2>Journal unavailable — fail closed</h2><pre>' +
-                                          _text(str(exc)) + '</pre></body>')
-                status = 503
-            encoded = body.encode('utf-8')
-            self.send_response(status)
-            self.send_header('Content-Type', 'text/html; charset=utf-8')
-            self.send_header('Content-Length', str(len(encoded)))
-            self.send_header('Cache-Control', 'no-store')
-            self.send_header('X-Content-Type-Options', 'nosniff')
-            self.send_header('Content-Security-Policy',
-                             "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'")
-            self.end_headers()
-            self.wfile.write(encoded)
-
-    with ThreadingHTTPServer((host, port), Handler) as server:
-        print(f'Read-only results: http://{host}:{port}/ (journal: {path})', flush=True)
-        try:
-            server.serve_forever()
-        except KeyboardInterrupt:
-            pass
-
-
-if __name__ == '__main__':
-    main()

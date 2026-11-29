@@ -1,0 +1,788 @@
+"""Disjoint step-4 tuning controller. No inference occurs on import or selftest.
+
+The entry gate is final. A manifest supplies the six admitted routes, explicit
+constructor options, direct-probe mappings, and measured inactivity baselines.
+Unsupported dimensions remain unchanged and are disclosed. A null hard_limit
+preserves the installed runtime default for each cell's first completed trial;
+subsequent generation ceilings are four times that subject's completed usage.
+Generation is not a search dimension. Ceiling hits require sponsor review.
+No controls, reference-agent runs, pilot or sponsor adjudication occur here.
+"""
+import argparse
+import copy
+import fcntl
+import hashlib
+import itertools
+import json
+import math
+import os
+from pathlib import Path
+import random
+import statistics
+import subprocess
+import sys
+
+from comparison.isolation import TestFault, Workspace, sandbox_command
+from comparison.runner import Journal, Notifier, Runner, Watchdog, monitor_process, project
+
+REPO = Path(__file__).resolve().parents[1]
+ARTIFACTS = Path.home() / '.hermes/artifacts/test-comparison'
+CELLS = ('planning-small', 'planning-large', 'coding-small', 'coding-large')
+OPTION_ORDER = ('context', 'thinking', 'sampling', 'session', 'subagents')
+ELIGIBLE = ('TensorFold/Laguna-S-2.1-MLX-4bit',
+            'mlx-community/KAT-Coder-V2.5-Dev-OptiQ-4bit',
+            'mlx-community/Qwen3.8-27B-4bit',
+            'mlx-community/gemma-4-31b-it-4bit', 'inkling-2-mini',
+            'qwen3.8-flash-next:125b-mlx')
+VERSION = 'tuning-v1'
+
+
+def dump(path, value):
+    Path(path).write_text(json.dumps(value, indent=2, allow_nan=False) + '\n')
+
+
+def fingerprint(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
+
+
+def external(path):
+    raw = Path(path).expanduser().absolute()
+    if '..' in raw.parts or any(p.is_symlink() for p in (raw, *raw.parents)):
+        raise TestFault('unsafe artifact path')
+    if ARTIFACTS != raw and ARTIFACTS not in raw.parents:
+        raise TestFault('artifacts must be inside authorized artifact root')
+    return raw
+
+
+def candidates(options):
+    """Greedy option-value then pair coverage; input value order is the tie break."""
+    if set(options) != set(OPTION_ORDER) or any(not options[k] for k in OPTION_ORDER):
+        raise TestFault('all five capability dimensions need discovered values')
+    combinations = list(itertools.product(*(range(len(options[k])) for k in OPTION_ORDER)))
+    selected, seen_values, seen_pairs = [], set(), set()
+    def coverage(combo):
+        values = set(enumerate(combo))
+        pairs = set(itertools.combinations(sorted(values), 2))
+        return values, pairs
+    while combinations and len(selected) < 6:
+        def score(combo):
+            values, pairs = coverage(combo)
+            return len(values - seen_values), len(pairs - seen_pairs)
+        combo = max(combinations, key=score)  # stable product order breaks ties
+        combinations.remove(combo)
+        values, pairs = coverage(combo)
+        seen_values |= values
+        seen_pairs |= pairs
+        selected.append({k: copy.deepcopy(options[k][i]) for k, i in zip(OPTION_ORDER, combo)})
+    unique = {fingerprint(setup): setup for setup in selected}
+    if len(unique) != len(selected):
+        raise TestFault('capability values produce duplicate setups')
+    return selected
+
+
+def allowance(samples, hard_limit):
+    """Only this subject's completed aggregate usage establishes a fourfold cap."""
+    if not samples and (type(hard_limit) is not int or hard_limit <= 0):
+        raise TestFault('actual positive route generation limit required for bootstrap')
+    if any(type(n) is not int or n < 0 for n in samples):
+        raise TestFault('invalid completed aggregate usage')
+    if not samples:
+        return {'tokens': hard_limit, 'bootstrap': True, 'source': 'discovered route hard limit'}
+    cap = 4 * max(samples)
+    if cap <= 0:
+        raise TestFault('fourfold allowance needs positive completed usage; sponsor review required')
+    return {'tokens': cap, 'bootstrap': False, 'source': 'own completed tuning usage x4'}
+
+
+def select_candidate(trials, count):
+    ranked = []
+    for index in range(count):
+        rows = [r for r in trials if r['candidate'] == index and not r['holdout']]
+        if len(rows) != 4 or {r['cell'] for r in rows} != set(CELLS):
+            raise TestFault('candidate coverage incomplete')
+        if any(r['outcome'] == 'test_fault' or r.get('pending_review') for r in rows):
+            raise TestFault('unresolved candidate fault/review')
+        rates = [r['tokens_per_second'] for r in rows]
+        if any(type(v) not in (int, float) or not math.isfinite(v) or v <= 0 for v in rates):
+            raise TestFault('missing defensible candidate speed')
+        speed = statistics.median(rates)
+        if speed >= 15:
+            ranked.append((sum(r['outcome'] == 'pass' for r in rows), speed, -index))
+    if not ranked:
+        raise TestFault('no candidate meets measured speed floor')
+    return -max(ranked)[2]
+
+
+def planning_fixture(cell, holdout=False):
+    """Directed tile-chain assembly: no scheduling, resources, or scored schemas."""
+    large = cell.endswith('large')
+    rng = random.Random(f'{VERSION}:{cell}:{holdout}')
+    count = 28 if large else 6
+    namespace = 'unseen' if holdout else 'search'
+    # A chain plus reversible excursions admits multiple valid witnesses.
+    vertices = [f'{namespace}-junction-{i}' for i in range(count // 2 + 1)]
+    edges = []
+    for i in range(count // 2):
+        parent = rng.randrange(i + 1)
+        edges.extend([(vertices[parent], vertices[i + 1]), (vertices[i + 1], vertices[parent])])
+    tiles = [{'tile': f'{namespace}-tile-{i}', 'left': a, 'right': b} for i, (a, b) in enumerate(edges)]
+    rng.shuffle(tiles)
+    return {'tiles': tiles, 'origin': vertices[0], 'terminal': vertices[0], 'cell': cell}
+
+
+def plan_reference(fixture):
+    remaining = list(fixture['tiles'])
+    # Standard postorder Euler traversal, independent of checker traversal.
+    stack, used, result = [(fixture['origin'], None)], set(), []
+    while stack:
+        vertex, incoming = stack[-1]
+        edge = next((e for e in remaining if e['tile'] not in used and e['left'] == vertex), None)
+        if edge:
+            used.add(edge['tile'])
+            stack.append((edge['right'], edge['tile']))
+        else:
+            stack.pop()
+            if incoming is not None:
+                result.append(incoming)
+    return {'chain': result[::-1]}
+
+
+def check_plan(fixture, answer):
+    if type(answer) is not dict or set(answer) != {'chain'} or type(answer['chain']) is not list:
+        return False
+    chain = answer['chain']
+    if not all(type(x) is str for x in chain):
+        return False
+    tiles = {e['tile']: e for e in fixture['tiles']}
+    if len(chain) != len(tiles) or set(chain) != set(tiles):
+        return False
+    vertex = fixture['origin']
+    for name in chain:
+        if tiles[name]['left'] != vertex:
+            return False
+        vertex = tiles[name]['right']
+    return vertex == fixture['terminal']
+
+
+# Pure string-expression evaluation, unrelated to the scored event ledger.
+OPS = ('cat', 'reverse', 'upper', 'lower', 'repeat', 'take', 'drop',
+       'rotate', 'replace', 'join', 'unique', 'sort', 'stride', 'wrap')
+RULES = {
+    'cat': 'Concatenate all children in order.',
+    'reverse': 'Reverse the first child by Unicode code points.',
+    'upper': 'Apply str.upper to the first child.',
+    'lower': 'Apply str.lower to the first child.',
+    'repeat': 'Repeat the first child n times, n is nonnegative.',
+    'take': 'Return first child sliced [:n].',
+    'drop': 'Return first child sliced [n:].',
+    'rotate': 'Left rotate first child by n modulo its length; empty stays empty.',
+    'replace': 'Replace every nonoverlapping occurrence of old with new in first child, using str.replace.',
+    'join': 'Join all children using sep.',
+    'unique': 'Keep only first occurrence of each code point in first child.',
+    'sort': 'Sort code points of first child ascending using Python order.',
+    'stride': 'Return first child sliced [::n], n is positive.',
+    'wrap': 'Return prefix + first child + suffix.',
+}
+
+
+def oracle(node):
+    if type(node) is str:
+        return node
+    children = list(map(oracle, node['children']))
+    op = node['op']
+    text = children[0] if children else ''
+    if op == 'cat': return ''.join(children)
+    if op == 'reverse': return ''.join(reversed(text))
+    if op == 'upper': return text.upper()
+    if op == 'lower': return text.lower()
+    if op == 'repeat': return ''.join(text for _ in range(node['n']))
+    if op == 'take': return text[:node['n']]
+    if op == 'drop': return text[node['n']:]
+    if op == 'rotate':
+        n = node['n'] % len(text) if text else 0
+        return text[n:] + text[:n]
+    if op == 'replace': return text.replace(node['old'], node['new'])
+    if op == 'join': return node['sep'].join(children)
+    if op == 'unique':
+        return ''.join(c for i, c in enumerate(text) if c not in text[:i])
+    if op == 'sort': return ''.join(sorted(text))
+    if op == 'stride': return ''.join(c for i, c in enumerate(text) if i % node['n'] == 0)
+    if op == 'wrap': return node['prefix'] + text + node['suffix']
+    raise TestFault('unknown generated expression operation')
+
+
+REFERENCE = '''def render(node):
+    if isinstance(node, str): return node
+    xs = [render(x) for x in node['children']]
+    s = xs[0] if xs else ''
+    op = node['op']
+    n = node.get('n', 1)
+    actions = {
+        'cat': lambda: ''.join(xs), 'reverse': lambda: s[::-1],
+        'upper': lambda: s.upper(), 'lower': lambda: s.lower(),
+        'repeat': lambda: s*n, 'take': lambda: s[:n], 'drop': lambda: s[n:],
+        'rotate': lambda: s[n % len(s):] + s[:n % len(s)] if s else '',
+        'replace': lambda: s.replace(node['old'], node['new']),
+        'join': lambda: node['sep'].join(xs),
+        'unique': lambda: ''.join(dict.fromkeys(s)),
+        'sort': lambda: ''.join(sorted(s)), 'stride': lambda: s[::n],
+        'wrap': lambda: node['prefix'] + s + node['suffix']}
+    return actions[op]()
+'''
+
+
+def coding_fixture(cell, holdout=False):
+    rng = random.Random(f'{VERSION}:{cell}:{holdout}')
+    operations = OPS if cell.endswith('large') else OPS[:4]
+    def expression(op, children):
+        return dict(op=op, children=children, n=2, old='a', new='XY', sep=':', prefix='<', suffix='>')
+    cases = ['', 'aAaß🙂a', 'é\n0']
+    for op in operations:
+        cases.extend(expression(op, [s, 'b']) for s in ('abAa', '', 'ßé🙂a'))
+    for _ in range(24 if cell.endswith('large') else 8):
+        node = ''.join(rng.choice('abcABCßé🙂') for _ in range(64 if cell.endswith('large') else 6))
+        for _ in range(8 if cell.endswith('large') else 2):
+            node = expression(rng.choice(operations), [node, 'za'])
+        cases.append(node)
+    if holdout:
+        cases = [{'op': 'cat', 'children': [node, 'unseen-only-Ω']} for node in cases]
+    return {'cell': cell, 'operations': list(operations), 'cases': cases}
+
+
+def grade_code(source, fixture, root):
+    """Execute only submitted code in a fresh sandbox; oracle stays in parent."""
+    root = Path(root)
+    root.mkdir(parents=True, exist_ok=False)
+    start = root / 'start'
+    start.mkdir()
+    (start / 'ledger.py').write_text(source)
+    workspace = Workspace(root / 'workspaces', start, ['ledger.py'])
+    script = ("import json,sys; sys.path.insert(0,'.'); import ledger; "
+              "xs=json.load(sys.stdin); print(json.dumps([ledger.render(x) for x in xs]))")
+    command = sandbox_command([str(Path(sys.executable).resolve()), '-I', '-S', '-B', '-c', script],
+                              workspace, readonly=[Path(sys.base_prefix)])
+    env = {'PATH': '/usr/bin:/bin', 'HOME': str(workspace.path),
+           'TMPDIR': str(workspace.path), 'PYTHONDONTWRITEBYTECODE': '1'}
+    from comparison.runner import cancel_tree
+    with (root / 'stdout.txt').open('wb') as out, (root / 'stderr.txt').open('wb') as err:
+        actor = subprocess.Popen(command, cwd=workspace.path, env=env, stdin=subprocess.PIPE,
+                                 stdout=out, stderr=err, start_new_session=True, close_fds=True)
+        timed_out = False
+        try:
+            actor.communicate(json.dumps(fixture['cases']).encode(), timeout=30)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+        finally:
+            cancel_tree(actor, grace=0)
+    # Bounded checker workload only; never a subject response wall timeout.
+    try:
+        actual = json.loads((root / 'stdout.txt').read_text())
+    except (ValueError, UnicodeError):
+        actual = None
+    expected = [oracle(node) for node in fixture['cases']]
+    passed = not timed_out and actor.returncode == 0 and actual == expected
+    result = {'pass': passed, 'returncode': actor.returncode, 'timeout': timed_out,
+              'cases': len(expected), 'actual': actual, 'expected': expected}
+    dump(root / 'check.json', result)
+    return passed
+
+
+def validate_corpus(root):
+    """Retain reference, alternate witness and clause-mutant acceptance evidence."""
+    root = Path(root)
+    root.mkdir(parents=True, exist_ok=False)
+    evidence = []
+    for holdout in (False, True):
+        for cell in CELLS:
+            dest = root / (('holdout-' if holdout else 'search-') + cell)
+            dest.mkdir()
+            if cell.startswith('planning'):
+                fixture = planning_fixture(cell, holdout)
+                good = plan_reference(fixture)
+                alternate_fixture = copy.deepcopy(fixture)
+                alternate_fixture['tiles'].reverse()
+                alternate = plan_reference(alternate_fixture)
+                # This topology may have a unique valid ordering; alternate JSON
+                # representation is not misrepresented as a distinct witness.
+                mutants = {'missing': None, 'empty': {}, 'incomplete': {'chain': good['chain'][:-1]},
+                           'duplicate': {'chain': good['chain'][:-1] + good['chain'][:1]},
+                           'direction': {'chain': list(reversed(good['chain']))},
+                           'unknown': {'chain': ['unknown'] + good['chain'][1:]}}
+                checks = {'reference': check_plan(fixture, good),
+                          'alternate': check_plan(fixture, alternate),
+                          **{k: not check_plan(fixture, v) for k, v in mutants.items()}}
+                dump(dest / 'reference.json', good)
+                dump(dest / 'mutants.json', mutants)
+            else:
+                fixture = coding_fixture(cell, holdout)
+                checks = {'reference': grade_code(REFERENCE, fixture, dest / 'reference'),
+                          'skeleton': not grade_code('def render(node): pass\n', fixture, dest / 'skeleton')}
+                for op in fixture['operations']:
+                    mutant = REFERENCE.replace("    op = node['op']", "    op = node['op']\n    if op == " + repr(op) + ": return 'BROKEN'")
+                    checks[op] = not grade_code(mutant, fixture, dest / ('mutant-' + op))
+            dump(dest / 'fixture.json', fixture)
+            dump(dest / 'validation.json', checks)
+            evidence.append({'cell': cell, 'holdout': holdout, 'checks': checks, 'evidence': str(dest)})
+    dump(root / 'validation.json', evidence)
+    if not all(all(row['checks'].values()) for row in evidence):
+        raise TestFault('tuning checker validation failed')
+    return evidence
+
+
+def prepare_trial(root, model, cell, setup, holdout=False):
+    root.mkdir(parents=True, exist_ok=False)
+    start = root / 'start'
+    start.mkdir()
+    fixture = planning_fixture(cell, holdout) if cell.startswith('planning') else coding_fixture(cell, holdout)
+    if cell.startswith('planning'):
+        dump(start / 'tiles.json', fixture)
+        contract = ('Assemble a directed tile chain. Write plan.json as exactly {"chain": [tile IDs]}. '
+                    'Use every tile exactly once. First left endpoint must be origin, each right '
+                    'endpoint must equal the next left endpoint, and final right must be terminal. '
+                    'Do not reverse tiles. Read tiles.json. No execution or solvers are permitted.')
+        family = 'P'
+    else:
+        contract = ('Implement ledger.py: render(node) returns a string without mutating node. '
+                    'Inputs are valid finite JSON trees: a string is a literal; otherwise a dict '
+                    'has op and children (list of trees), plus parameters described below. '
+                    'Recursively render children before applying the operation. No other API or errors are graded.\n' +
+                    '\n'.join(op + ': ' + RULES[op] for op in fixture['operations']))
+        (start / 'ledger.py').write_text('def render(node):\n    raise NotImplementedError\n')
+        examples = fixture['cases'][-(16 if cell.endswith('large') else 2):]
+        dump(start / 'examples.json', [{'input': x, 'output': oracle(x)} for x in examples])
+        (start / 'test_public.py').write_text('import json,ledger\nfor x in json.load(open("examples.json")):\n    assert ledger.render(x["input"]) == x["output"]\nprint("public-ok")\n')
+        contract += '\nRead examples.json and run test_public.py through bench_run if useful.'
+        family = 'C'
+    (start / 'contract.txt').write_text(contract)
+    config = {'family': family, 'model': model, 'start': str(start),
+              'prompt': contract, 'tuning_setup': setup}
+    dump(root / 'config.json', config)
+    dump(root / 'hidden-fixture.json', fixture)
+    return fixture
+
+
+def checked_manifest(path, runtime_options):
+    """Read an explicit capability export; no inferred server option semantics."""
+    manifest = json.loads(external(path).read_text())
+    if set(manifest.get('routes', {})) != set(ELIGIBLE):
+        raise TestFault('manifest must name the exact six eligible subjects')
+    from comparison.runtime import tuning_kwargs
+    # Validation uses the discovered allowlist without constructing an agent.
+    for model, route in manifest['routes'].items():
+        if route['hard_limit'] is not None:
+            allowance([], route['hard_limit'])
+        setups = candidates(route['options'])
+        if len(setups) != 6 or len({fingerprint(s) for s in setups}) != 6:
+            raise TestFault('discovery does not provide six distinct legal setups: ' + model)
+        for setup in setups:
+            keys = []
+            if setup['subagents'] != {}:
+                raise TestFault('delegation is not supported by the broker surface')
+            for dimension in OPTION_ORDER[:-1]:
+                if not isinstance(setup[dimension], dict):
+                    raise TestFault('setup dimensions must be explicit constructor dictionaries')
+                keys.extend(setup[dimension])
+            if len(keys) != len(set(keys)) or set(keys) - set(runtime_options['agent_parameters']):
+                raise TestFault('option unsupported by installed explicit Hermes constructor')
+            if set(keys) & {'max_tokens'}:
+                raise TestFault('generation is a measured allowance, not a candidate hyperparameter')
+            probe = route['probe_overrides'].get(fingerprint(setup))
+            if not isinstance(probe, dict) or set(probe) & {'model', 'messages', 'stream', 'stream_options', 'tools', 'max_tokens'}:
+                raise TestFault('missing or invalid route-discovered direct-probe mapping')
+        # Baselines must be measurements, never arbitrary watchdog deadlines.
+        for phase in ('request', 'prefill', 'decode', 'tool'):
+            samples = route.get('baselines', {}).get(phase, [])
+            if not samples or any(type(n) not in (float, int) or n <= 0 or not math.isfinite(n) for n in samples):
+                raise TestFault('measured route watchdog baseline missing: ' + phase)
+    return manifest
+
+
+def classify_worker(root, fixture, cap):
+    result = json.loads((root / 'worker-result.json').read_text())
+    if result['status'] == 'test_fault':
+        raise TestFault('subject runtime reported a within-route fault')
+    samples = result.get('samples', [])
+    if result['status'] == 'pending_review' or result.get('iteration_limit') or any(
+            'length' in row.get('finishes', []) for row in samples):
+        return 'model_failure', None, True
+    if result['status'] != 'completed' or not samples:
+        raise TestFault('subject did not produce a complete measured result')
+    usage = []
+    for sample in samples:
+        count = (sample.get('usage') or {}).get('completion_tokens')
+        if not sample.get('complete') or type(count) is not int or count < 0:
+            raise TestFault('completed tuning lacks aggregate completion usage')
+        usage.append(count)
+    total = sum(usage)
+    if total >= cap:
+        return 'model_failure', total, True
+    collected = root / 'collected'
+    if fixture['cell'].startswith('planning'):
+        try:
+            answer = json.loads((collected / 'plan.json').read_text())
+        except (FileNotFoundError, ValueError, UnicodeError):
+            answer = None
+        passed = check_plan(fixture, answer)
+    else:
+        submitted = collected / 'ledger.py'
+        passed = submitted.is_file() and grade_code(submitted.read_text(), fixture, root / 'grading')
+    dump(root / 'grading-summary.json', {'pass': passed, 'aggregate_tokens': total})
+    return ('pass' if passed else 'model_failure'), total, False
+
+
+def probe_worker(path):
+    """Isolated-runtime entry; reuse the validated raw SSE probe recorder."""
+    import comparison.probes as probes
+    from hermes_cli.runtime_provider import resolve_runtime_provider
+    config = json.loads(path.read_text())
+    runtime = resolve_runtime_provider(requested='adlerbot', target_model=config['model'])
+    if runtime.get('source') != 'custom_provider:adlerbot':
+        raise TestFault('probe provider is not explicit Adlerbot')
+    original = probes.request_body
+    probes.request_body = lambda model: {**original(model), **config['probe_overrides']}
+    try:
+        samples = probes.run_probes(runtime, config['model'], path.parent)
+        dump(path.parent / 'probe-samples.json', samples)
+    finally:
+        probes.request_body = original
+
+
+class Tuning:
+    def __init__(self, root, manifest, notifier=None):
+        self.root, self.manifest = root, manifest
+        self.journal = Journal(root / 'journal.jsonl')
+        self.runner = Runner(self.journal)
+        self.notifier = notifier
+        self.trials, self.frozen = [], {}
+        self.progress = {m: dict(done=0, total=28, running=False, setup=None, note='queued')
+                         for m in ELIGIBLE}
+        self.current = None
+
+    def notice(self, kind, message, **details):
+        if self.notifier is None:
+            raise TestFault('artifact board channel is unconfigured')
+        notice = self.notifier.send(kind, message=message, **details)
+        if not self.runner.state()['notices'][notice]['confirmed']:
+            raise TestFault('artifact board notice unconfirmed; stopped before inference')
+        self.site()
+
+    def begin(self, root, model, family, setup, candidate=None, holdout=False):
+        attempt = str(root) + ':1'
+        self.journal.append('queue', cells=[dict(cell_id=str(root), attempt_id=attempt,
+            round='tuning' if family in CELLS else 'tuning-speed', model=model, family=family,
+            level=0, replicate=1, candidate='holdout' if holdout else candidate, tuning_cell=family,
+            setup_hash=fingerprint(setup), route='adlerbot', control=False, seed=None, retry=0)])
+        self.current = {'attempt': attempt, 'model': model, 'evidence': str(root)}
+        self.runner.transition(attempt, 'loading')
+        return attempt
+
+    def site(self, reason=None, complete=False):
+        from comparison.site_state import update_site
+        model, note = 'none', reason or 'Awaiting sponsor review' if complete or reason else 'Tuning running'
+        if self.current is not None:
+            model, note = self.current['model'], self.current['attempt']
+        if reason or complete:
+            for record in self.progress.values():
+                record['running'] = False
+        update_site('tuning', 'blocked' if reason else ('provisional complete' if complete else 'running'),
+                    note, model=model, journal=self.journal.path, tuning=self.progress)
+
+    def launch(self, command, root, route, attempt):
+        from comparison.gates import Progress, telemetry
+        cap_path = root / 'config.json'
+        cap = json.loads(cap_path.read_text()).get('generation_ceiling', route['hard_limit'])
+        watchdog = Watchdog(route['baselines'], 4, cap)
+        agent_progress = Progress(root)
+        def progress():
+            sample = agent_progress()
+            if '--probe-worker' in command:
+                count = 0
+                for file in sorted(root.glob('probe-*/response.sse')):
+                    for line in file.read_text(errors='replace').splitlines():
+                        if line.startswith('data:') and line[5:].strip() != '[DONE]':
+                            try:
+                                obj = json.loads(line[5:])
+                            except ValueError:
+                                continue
+                            count += sum(bool(c.get('delta', {}).get('content') or c.get('delta', {}).get('reasoning_content')) for c in obj.get('choices', []))
+                sample['counters']['request_steps'] = count
+                sample['phase'] = 'decode' if count else 'request'
+            # Chunks are progress only, never generated-token estimates.
+            sample['counters'].pop('generated_chunks', None)
+            return sample
+        active = self.current
+        if active is None:
+            raise TestFault('worker launch has no queued attempt')
+        def health(_route):
+            try:
+                after = telemetry(root, 'stall-health', active['model'])
+                return after['pid'] == active['identity']['pid']
+            except Exception:
+                return False
+        monitored = monitor_process(command, REPO, root / 'worker.log', self.runner, attempt,
+                                    watchdog, progress, health, notifier=self.notifier, poll=1)
+        progress()
+        dump(root / 'monitor-result.json', monitored)
+        if monitored != 0 and (not isinstance(monitored, dict) or monitored.get('outcome') == 'test_fault'):
+            raise TestFault('within-route worker stopped; review monitor evidence: ' + str(monitored))
+        return monitored
+
+    def speed(self, model, index, setup, route):
+        root = self.root / ('subject-' + str(ELIGIBLE.index(model))) / ('speed-' + str(index))
+        root.mkdir(parents=True)
+        attempt = self.begin(root, model, 'speed', setup, candidate=index)
+        from comparison.gates import telemetry
+        active = self.current
+        assert active is not None
+        active['identity'] = telemetry(root, 'identity-before', model)
+        for phase in ('ready', 'running'):
+            self.runner.transition(attempt, phase)
+        dump(root / 'config.json', {'model': model, 'probe_overrides': route['probe_overrides'][fingerprint(setup)]})
+        self.notice('activity', 'Measuring discovered candidate with raw no-tools SSE probes', model=model, candidate=index)
+        monitored = self.launch([str(REPO / 'bin/hermes-runtime'), 'comparison.tuning', '--probe-worker', str(root / 'config.json')], root, route, attempt)
+        if monitored != 0:
+            raise TestFault('direct speed measurement interrupted; no valid candidate rate')
+        samples = json.loads((root / 'probe-samples.json').read_text())
+        rates = [s.get('tokens_per_second') for s in samples]
+        if len(samples) != 3 or any(s.get('faults') or s.get('done') is not True for s in samples) or any(
+                type(v) not in (int, float) or not math.isfinite(v) or v <= 0 for v in rates):
+            raise TestFault('invalid direct candidate speed evidence')
+        after = telemetry(root, 'identity-after', model)
+        if (after['pid'], after['engine']) != (active['identity']['pid'], active['identity']['engine']):
+            raise TestFault('served process changed during candidate speed probe')
+        self.runner.transition(attempt, 'grading')
+        self.runner.outcome(attempt, 'pass', samples=samples, evidence=str(root))
+        self.current = None
+        return statistics.median(rates)
+
+    def trial(self, model, index, cell, setup, route, completed, holdout=False):
+        name = ('holdout' if holdout else 'search') + '-' + str(index) + '-' + cell
+        root = self.root / ('subject-' + str(ELIGIBLE.index(model))) / name
+        fixture = prepare_trial(root, model, cell, setup, holdout)
+        budget = (allowance(completed[cell], route['hard_limit']) if completed[cell] or route['hard_limit'] is not None
+                  else {'tokens': None, 'kind': 'runtime-default-bootstrap', 'completed': []})
+        config = json.loads((root / 'config.json').read_text())
+        config['generation_ceiling'] = budget['tokens']
+        config['generation_request_limit'] = route.get('request_limit')
+        dump(root / 'config.json', config)
+        dump(root / 'allowance.json', budget)
+        attempt = self.begin(root, model, cell, setup, index, holdout)
+        active = self.current
+        assert active is not None
+        active.update(candidate=index, cell=cell, holdout=holdout)
+        self.progress[model].update(running=True, setup=setup, note=name)
+        from comparison.gates import telemetry
+        before = telemetry(root, 'identity-before', model)
+        active['identity'] = before
+        self.notice('progress', 'Starting disjoint tuning cell', model=model, candidate=index,
+                    cell=cell, holdout=holdout, generation_allowance=budget)
+        for phase in ('ready', 'running'):
+            self.runner.transition(attempt, phase)
+        monitored = self.launch([str(REPO / 'bin/hermes-runtime'), 'comparison.runtime', str(root / 'config.json')], root, route, attempt)
+        after = telemetry(root, 'identity-after', model)
+        if (before['pid'], before['engine']) != (after['pid'], after['engine']):
+            raise TestFault('served identity changed during tuning cell')
+        if monitored == 0:
+            self.runner.transition(attempt, 'grading')
+            outcome, tokens, pending = classify_worker(root, fixture, budget['tokens'])
+        else:
+            outcome, tokens = 'model_failure', None
+            pending = monitored['reason'] == 'generation_ceiling'
+        row = dict(active, outcome=outcome, aggregate_tokens=tokens, pending_review=pending)
+        row.pop('identity', None)
+        state = self.runner.state()['attempts'][attempt]
+        if state['state'] != 'provisional':
+            self.runner.outcome(attempt, outcome, pending_review=pending,
+                                aggregate_tokens=tokens, evidence=str(root), allowance=budget)
+        self.trials.append(row)
+        dump(root / 'classification.json', row)
+        dump(self.root / 'trials.json', self.trials)
+        self.progress[model]['done'] += 1
+        self.progress[model]['note'] = f'{name}: {outcome}'
+        self.current = None
+        self.notice('progress', 'Provisional tuning classification', **row)
+        if pending:
+            raise TestFault('generation/session ceiling hit; pending sponsor review')
+        if tokens is not None:
+            completed[cell].append(tokens)
+        return row
+
+    def run(self):
+        from comparison.gates import controller, telemetry
+        self.notice('progress', 'Step 4 tuning started; all classifications remain provisional')
+        validate_corpus(self.root / 'checker-validation')
+        for model in ELIGIBLE:
+            route = self.manifest['routes'][model]
+            subject = self.root / ('subject-' + str(ELIGIBLE.index(model)))
+            subject.mkdir()
+            self.notice('progress', 'Before loading eligible subject', model=model)
+            engine = 'ollama' if model in ('inkling-2-mini', 'qwen3.8-flash-next:125b-mlx') else 'mlx'
+            controller(subject, 'switch', 'switch', '--engine', engine, model)
+            identity = telemetry(subject, 'loaded-identity', model)
+            if identity['engine'] != engine:
+                raise TestFault('unexpected served engine')
+            setups = candidates(route['options'])
+            dump(subject / 'candidates.json', setups)
+            completed = {cell: [] for cell in CELLS}
+            rows = []
+            for index, setup in enumerate(setups):
+                candidate_rows = [self.trial(model, index, cell, setup, route, completed) for cell in CELLS]
+                speed = self.speed(model, index, setup, route)
+                for row in candidate_rows:
+                    row['tokens_per_second'] = speed
+                rows.extend(candidate_rows)
+                dump(self.root / 'trials.json', self.trials)
+            winner = select_candidate(rows, len(setups))
+            self.notice('progress', 'Candidate selected on checks, then direct speed; opening holdouts once',
+                        model=model, candidate=winner)
+            held = []
+            for cell in CELLS:
+                row = self.trial(model, winner, cell, setups[winner], route, completed, True)
+                held.append(row)
+                if row['outcome'] != 'pass' or row['pending_review']:
+                    raise TestFault('unseen holdout failed; no freeze or pilot, sponsor review required')
+            self.frozen[model] = {'setup': setups[winner], 'candidate': winner,
+                                  'holdouts': [row['evidence'] for row in held],
+                                  'review': 'provisional; no sponsor adjudication supplied'}
+            dump(self.root / 'frozen.json', self.frozen)
+            self.progress[model].update(running=False, setup=setups[winner], note='frozen; sponsor review pending')
+            self.notice('progress', 'Setup frozen after all four unseen holdouts pass', model=model, candidate=winner)
+
+    def interrupted(self, reason):
+        if self.current:
+            attempt = self.current['attempt']
+            state = self.runner.state()['attempts'][attempt]
+            if state['state'] in ('queued', 'loading', 'ready', 'running', 'grading'):
+                self.runner.outcome(attempt, 'test_fault', reason=reason, evidence=self.current['evidence'])
+                state = self.runner.state()['attempts'][attempt]
+            row = {k: v for k, v in self.current.items() if k != 'identity'}
+            row.update(outcome=state.get('outcome', 'test_fault'), reason=reason,
+                       pending_review=state.get('outcome') == 'pending_review')
+            dump(Path(row['evidence']) / 'classification.json', row)
+            if 'cell' in row and not any(r['attempt'] == attempt for r in self.trials):
+                self.trials.append(row)
+            self.journal.append('route_pause', route='adlerbot', reason=reason)
+        dump(self.root / 'trials.json', self.trials)
+        dump(self.root / 'stopped.json', {'reason': reason, 'current': self.current})
+
+    def finalize(self, reason=None):
+        state = self.runner.state()
+        attempts = list(state['attempts'].values())
+        report = ['# Step 4 tuning status', '',
+                  'Status: ' + ('stopped before pilot — ' + reason if reason else 'tuning complete; pilot not launched'),
+                  'All outcomes are provisional; sponsor adjudications have not been fabricated.',
+                  'Evidence: `' + str(self.root) + '`', '', '## Frozen setups', '']
+        for model in ELIGIBLE:
+            report.append('- `' + model + '`: ' + (json.dumps(self.frozen[model]['setup'], sort_keys=True)
+                          if model in self.frozen else 'not frozen'))
+        report += ['', '## Attempts', '', '| Attempt | Provisional result | Evidence |', '|---|---|---|']
+        for attempt in attempts:
+            report.append('| ' + attempt['attempt_id'].replace('|', '\\|') + ' | ' +
+                          attempt.get('outcome', 'unclassified') + ' | ' + attempt['cell_id'] + ' |')
+        report += ['', 'No pilot or scored run was started. Raw evidence remains outside git.', '']
+        text = '\n'.join(report)
+        (self.root / 'step4-status.md').write_text(text)
+        dump(self.root / 'final-summary.json', {'reason': reason, 'frozen': self.frozen,
+                                               'attempts': len(attempts), 'pilot_started': False})
+        return text
+
+
+def git(*args):
+    return subprocess.check_output(['git', *args], cwd=REPO, text=True).strip()
+
+
+def commit_status(text):
+    """Only the compact status is staged; never push or include unrelated edits."""
+    target = 'results/step4-status.md'
+    if git('branch', '--show-current') != 'main':
+        raise TestFault('results commit requires main')
+    dirty = git('status', '--porcelain', '--untracked-files=all')
+    if any(line[3:] != target for line in dirty.splitlines()):
+        raise TestFault('unrelated dirty worktree; refusing automated results commit')
+    path = REPO / target
+    if path.is_symlink():
+        raise TestFault('status target is a symlink')
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(text)
+    git('add', '--', target)
+    if git('diff', '--cached', '--name-only') != target:
+        raise TestFault('staging scope is not exactly compact step4 status')
+    git('commit', '-m', 'Record step 4 tuning status', '--only', '--', target)
+    if git('show', 'HEAD:' + target) != text.strip():
+        raise TestFault('committed status read-back failed')
+    return git('rev-parse', 'HEAD')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--manifest', type=Path)
+    parser.add_argument('--artifacts', type=Path)
+    parser.add_argument('--validate-only', action='store_true', help='synthetic references/mutants only; no subjects')
+    parser.add_argument('--commit-results', action='store_true')
+    parser.add_argument('--probe-worker', type=Path, help=argparse.SUPPRESS)
+    args = parser.parse_args()
+    if args.probe_worker:
+        probe_worker(external(args.probe_worker))
+        return
+    if args.artifacts is None:
+        parser.error('--artifacts is required (fresh directory under authorized artifact root)')
+    root = external(args.artifacts)
+    root.mkdir(parents=True, exist_ok=False)
+    if args.validate_only:
+        validate_corpus(root / 'checker-validation')
+        print('Synthetic reference/mutant checks passed; no subjects launched. Evidence: ' + str(root))
+        return
+    # This lock remains held for the full detached orchestration lifetime.
+    lock = (ARTIFACTS / 'step4.lock').open('a')
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        raise SystemExit('another tuning controller owns step4.lock')
+    tuning = Tuning(root, {})
+    reason = None
+    try:
+        if args.manifest is None:
+            parser.error('discovered route manifest is required; no support guessed')
+        if args.commit_results and (git('branch', '--show-current') != 'main' or git('status', '--porcelain')):
+            raise TestFault('automatic result finalization requires clean main at entry')
+        described = subprocess.check_output([str(REPO / 'bin/hermes-runtime'), 'comparison.runtime', '--describe-options'], cwd=REPO, text=True)
+        options = json.loads(described)
+        dump(root / 'runtime-options.json', options)
+        tuning.manifest = checked_manifest(args.manifest, options)
+        dump(root / 'manifest.json', tuning.manifest)
+        from comparison.workboard import ArtifactBoardChannel
+        tuning.notifier = Notifier(tuning.journal, ArtifactBoardChannel(
+            ARTIFACTS / 'board', 'http://sherlock.local:18080/'))
+        tuning.run()
+    except BaseException as exc:
+        reason = type(exc).__name__ + ': ' + str(exc)
+        tuning.interrupted(reason)
+    finally:
+        # Final board confirmation precedes the compact result, never sponsor-final.
+        if tuning.notifier:
+            try:
+                tuning.notice('progress', 'Step 4 stopped' if reason else 'Step 4 completed provisionally',
+                              pilot_started=False, evidence=str(root))
+            except Exception as exc:
+                reason = (reason + '; ' if reason else '') + 'final notice: ' + str(exc)
+        try:
+            tuning.site(reason=reason, complete=not reason)
+        except Exception as exc:
+            reason = (reason + '; ' if reason else '') + 'site: ' + str(exc)
+        text = tuning.finalize(reason)
+        if args.commit_results:
+            try:
+                commit = commit_status(text)
+                dump(root / 'results-commit.json', {'commit': commit, 'path': 'results/step4-status.md'})
+            except Exception as exc:
+                reason = (reason + '; ' if reason else '') + 'finalization: ' + str(exc)
+                dump(root / 'commit-error.json', {'error': str(exc)})
+                tuning.finalize(reason)
+        lock.close()
+    print('Step 4 ' + ('stopped: ' + reason if reason else 'complete') + '. Evidence: ' + str(root))
+    if reason:
+        raise SystemExit(1)
+
+
+if __name__ == '__main__':
+    main()

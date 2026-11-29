@@ -37,9 +37,11 @@ def identity(text):
     model = re.search(r'^model:\s*(.+)$', text, re.M)
     engine = re.search(r'^engine:\s*(.+)$', text, re.M)
     pid = re.search(r'^pid:\s*(\d+)', text, re.M)
-    if not model or not engine or not pid:
+    ollama = engine and engine[1].strip() == 'ollama'
+    if not model or not engine or (not pid and not ollama):
         raise RuntimeError('inferctl did not report exact model, engine and process identity')
-    return {'model': model[1].strip(), 'engine': engine[1].strip(), 'pid': int(pid[1])}
+    return {'model': model[1].strip(), 'engine': engine[1].strip(),
+            'pid': int(pid[1]) if pid else None}
 
 
 def prepare(root, model):
@@ -172,10 +174,12 @@ def run_gate(root, model, journal, notifier):
     batches = prepare(root, model)
     runner = Runner(journal)
     began = time.monotonic()
-    engine = 'ollama' if model == 'inkling-2-mini' else 'mlx'
+    engine = 'ollama' if model in ('inkling-2-mini', 'qwen3.8-flash-next:125b-mlx') else 'mlx'
     controller(root, 'switch', 'switch', '--engine', engine, model)
     load_seconds = time.monotonic() - began
     before = telemetry(root, 'identity-before', model)
+    if before['engine'] != engine:
+        raise RuntimeError('served engine mismatch')
     controller(root, 'engine-log-before', 'log', '--lines', '200')
     # Initial-gate bootstrap allowance, not a task wall-clock timeout. Normal
     # runs require per-model phase calibration from this retained evidence.
@@ -243,6 +247,58 @@ def run_gate(root, model, journal, notifier):
                    exclusion=report['gate'] if report['gate'].startswith('out_') else None)
     notifier.send('initial-gate', step='after-subject', model=model, result=report['gate'],
                   tokens_per_second=report['tokens_per_second'])
+    return report
+
+
+def run_flash_gate(root):
+    """Current Ollama route only; no retries, relay, server or other subjects."""
+    from datetime import datetime, timezone
+    from comparison.site_state import FLASH, ARTIFACTS, update_site
+    from comparison.workboard import ArtifactBoardChannel
+    root = Path(root)
+    root.mkdir(parents=True, exist_ok=False)
+    journal = Journal(root / 'journal.jsonl')
+    notifier = Notifier(journal, ArtifactBoardChannel(
+        ARTIFACTS / 'board', 'http://sherlock.local:18080/'))
+    def changed(event):
+        model = 'unavailable while loading'
+        identity_file = root / 'subject/identity-before.txt'
+        if identity_file.exists():
+            model = identity(identity_file.read_text())['model']
+        update_site('initial gate', 'running', 'Flash-Next: ' + event['kind'],
+                    model=model, journal=journal.path,
+                    gates={FLASH: dict(status='running', when=datetime.now(timezone.utc).isoformat(),
+                                       note='Current Ollama gate')})
+    journal.on_change = changed
+    notice = notifier.send('start', step='initial gate', model=FLASH)
+    if not project(journal.read())['notices'][notice]['confirmed']:
+        raise RuntimeError('First artifact board event was not written')
+    try:
+        report = run_gate(root / 'subject', FLASH, journal, notifier)
+    except Exception as exc:
+        report = dict(gate='test_fault', error=str(exc), evidence=str(root / 'subject'),
+                      tokens_per_second=None)
+        runner = Runner(journal)
+        for attempt, cell in runner.state()['attempts'].items():
+            if cell['state'] in ('queued', 'loading', 'ready', 'running', 'grading'):
+                runner.outcome(attempt, 'test_fault', reason=str(exc))
+        notifier.send('fault/stall', step='initial gate', error=str(exc), model=FLASH)
+    dump(root / 'gate-result.json', report)
+    status = ('pass' if report['gate'] == 'eligible' else
+              'model failure' if report['gate'].startswith('out_') else 'test fault')
+    journal.on_change = None
+    notifier.send('end', step='initial gate', status='done' if status != 'test fault' else 'failed',
+                  model=FLASH, result=status)
+    actual = 'unavailable'
+    identity_file = root / 'subject/identity-before.txt'
+    if identity_file.exists():
+        actual = identity(identity_file.read_text())['model']
+    update_site('initial gate', 'done' if status != 'test fault' else 'running',
+                'Flash-Next gate ' + status + ('; stopped' if status == 'test fault' else ''),
+                model=actual, journal=journal.path,
+                gates={FLASH: dict(status=status, when=datetime.now(timezone.utc).isoformat(),
+                    tokens_per_second=report.get('tokens_per_second'),
+                    note=report.get('error', report['gate']))})
     return report
 
 

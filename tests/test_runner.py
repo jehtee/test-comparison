@@ -13,7 +13,8 @@ from unittest.mock import patch
 from comparison.isolation import TestFault, Workspace, sandbox_command
 from comparison.runner import (CONTROLS, SUBJECTS, Journal, JournalError, LocalSink,
                                Notifier, Runner, Watchdog, monitor_process, queue_cells)
-from comparison.results import render, summary, read_events, _pairs
+from comparison.results import summary, read_events, _pairs
+from comparison.page import render
 
 
 class RunnerTests(unittest.TestCase):
@@ -38,8 +39,8 @@ class RunnerTests(unittest.TestCase):
 
     def test_exact_independent_queue(self):
         cells = self.cells()
-        self.assertEqual(len(cells), 1056)
-        self.assertEqual(len({c["attempt_id"] for c in cells}), 1056)
+        self.assertEqual(len(cells), 768)
+        self.assertEqual(len({c["attempt_id"] for c in cells}), 768)
         expected = [(m, r, f, l) for m in (*SUBJECTS, *CONTROLS)
                     for r in range(1, 4) for f in ("P", "C") for l in range(1, 17)]
         self.assertEqual([(c["model"], c["replicate"], c["family"], c["level"]) for c in cells], expected)
@@ -365,15 +366,20 @@ class RunnerTests(unittest.TestCase):
             self.assertEqual(result["stats"][family][model]["spread"], 0)
             self.assertIsNone(result["comparisons"][family]["final_tiers"])
             self.assertEqual(len(result["matrix"][CONTROLS[1]][family]), 16)
-        page = render(read_events(self.journal.path))
+        verdicts = json.loads((Path(__file__).resolve().parents[1] /
+                               "results/gate-verdicts.json").read_text())
+        with patch('comparison.page._load', side_effect=[{'scored': {model: {
+                'planning': [{'status': 'pass', 'score': 15, 'note': '<script>alert(1)</script>'}] * 3,
+                'coding': [{'status': 'pass', 'score': 15, 'note': '<img src=x onerror=alert(1)>'}] * 3}}}, {}, {}, verdicts]):
+            page = render()
         self.assertNotIn("<script>alert", page)
         self.assertNotIn("<img src=x", page)
         self.assertIn("&lt;script&gt;", page)
-        self.assertIn('http-equiv="refresh"', page)
-        self.assertIn("No final local ranks", page)
-        self.assertIn("Gate results", page)
-        self.assertIn("speed-decided", page)
-        self.assertIn(CONTROLS[0], page)
+        self.assertIn("default setup", page)
+        self.assertIn("not ranked", page)
+        self.assertIn("Out at the gate", page)
+        self.assertIn("scored round", page)
+        self.assertIn('Sonnet', page)
 
     def test_pairwise_strict_spreads_speed_and_cycles(self):
         stats = {

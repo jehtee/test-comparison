@@ -12,11 +12,9 @@ import uuid
 
 SUBJECTS = (
     "TensorFold/Laguna-S-2.1-MLX-4bit",
-    "mlx-community/Devstral-Small-2-24B-Instruct-2512-4bit",
     "mlx-community/KAT-Coder-V2.5-Dev-OptiQ-4bit",
-    "mlx-community/Mistral-Small-4-119B-2603-4bit",
-    "mlx-community/Qwen3.8-27B-4bit", "mlx-community/Qwen3.8-Flash-Next-4bit",
-    "mlx-community/gemma-4-31b-it-4bit", "mlx-community/gpt-oss-120b-MXFP4-Q8",
+    "mlx-community/Qwen3.8-27B-4bit", "qwen3.8-flash-next:125b-mlx",
+    "mlx-community/gemma-4-31b-it-4bit",
     "inkling-2-mini")
 CONTROLS = ("Sonnet", "Terra")  # unresolved display aliases, never route identities
 OUTCOMES = {"pass", "model_failure", "test_fault", "pending_review", "excluded"}
@@ -105,7 +103,10 @@ class Journal:
             handle.write(_encoded(event) + b"\n")
             handle.flush()
             os.fsync(handle.fileno())
-            return event
+        callback = getattr(self, 'on_change', None)
+        if callback is not None:
+            callback(event)
+        return event
 
 
 def queue_cells(round_id, setups, routes, controls=CONTROLS):
@@ -231,7 +232,7 @@ class Runner:
 class Watchdog:
     """Route/phase baselines are measured maxima, never response wall limits."""
     def __init__(self, baselines, margin, generation_ceiling, loop_limit=4, clock=time.monotonic):
-        if margin <= 1 or generation_ceiling <= 0 or loop_limit < 2:
+        if margin <= 1 or (generation_ceiling is not None and generation_ceiling <= 0) or loop_limit < 2:
             raise ValueError("invalid watchdog calibration")
         if not baselines or any(not samples or any(x <= 0 for x in samples)
                                 for samples in baselines.values()):
@@ -271,7 +272,7 @@ class Watchdog:
                         self.loops = self.limit
             else:
                 self.loops, self.last_tool, self.history = 0, None, []
-        if max(counters.get("generated_tokens", counters.get("decode_tokens", 0)),
+        if self.ceiling is not None and max(counters.get("generated_tokens", counters.get("decode_tokens", 0)),
                counters.get("generated_chunks", 0)) >= self.ceiling:
             return "generation_ceiling"
         if self.loops >= self.limit:

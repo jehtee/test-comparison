@@ -262,7 +262,7 @@ class GateNotificationContracts(unittest.TestCase):
     def test_subject_notifications_bracket_mocked_work(self):
         notifier = Mock()
         report = {'gate': 'eligible', 'tokens_per_second': 20}
-        identity = {'pid': 123, 'engine': 'synthetic', 'model': 'synthetic-subject'}
+        identity = {'pid': 123, 'engine': 'mlx', 'model': 'synthetic-subject'}
         def switch(*args):
             self.assertEqual(notifier.send.call_args.kwargs['step'], 'before-subject')
         with patch('comparison.gates.controller', side_effect=switch), \
@@ -277,7 +277,7 @@ class GateNotificationContracts(unittest.TestCase):
 
     def test_monitor_test_fault_is_not_subject_exclusion(self):
         notifier = Mock()
-        served = {'pid': 123, 'engine': 'synthetic', 'model': 'synthetic-subject'}
+        served = {'pid': 123, 'engine': 'mlx', 'model': 'synthetic-subject'}
         journal = Mock()
         with patch('comparison.gates.controller'), \
                 patch('comparison.gates.subprocess.run', return_value=Mock(returncode=0)), \

@@ -102,6 +102,9 @@ class WorkBoardChannel:
                 log.seek(0)
                 if line not in log.readlines():
                     _append_verified(log, line)
+        return self.confirm(event)
+
+    def confirm(self, event) -> dict:
         result = dict(confirmed=False, channel="workboard", receipt=None)
         try:
             status = json.loads(self.status_path.read_text(encoding="utf-8"))
@@ -112,3 +115,10 @@ class WorkBoardChannel:
         except (OSError, ValueError, TypeError):
             pass
         return result
+
+
+class ArtifactBoardChannel(WorkBoardChannel):
+    """Owner-authorized local spool; confirms durable writes, not relay delivery."""
+    def confirm(self, event) -> dict:
+        return dict(confirmed=True, channel='artifact-board',
+                    receipt='durable-local-write:' + str(event['ts']))

@@ -2,11 +2,10 @@ Runner and initial-gate integration
 
 Status
 
-Step 3 is not accepted: local self-tests pass, but real owner-channel delivery,
-LAN serving and the nine initial subject gates remain incomplete. The initial
-gate was attempted with local-only notices, but decode telemetry remains blocked
-after a repair and rerun. See INITIAL-GATE.md for current partial results and
-STEP3.md for earlier evidence. No scored, reference or tuning runs were performed.
+Initial gate complete: six admitted subjects, Devstral and Mistral-Small-4 out
+for model failure. See INITIAL-GATE.md and results/gate-verdicts.json. Step 4
+runs disjoint tuning only, stopping before pilot for sponsor review. There are
+no Sol reference runs; Sonnet and Terra remain untuned default controls.
 
 Interfaces
 
@@ -20,7 +19,7 @@ Events include model metadata, attempt/transition/outcome/adjudication, actor,
 progress, watchdog_calibration, route_pause/route_resume, notice and delivery.
 A model event identifies model and gate, and may carry tokens_per_second,
 exclusion and evidence. Attempt events identify model, replicate, family, level,
-route and setup. The scored queue is all nine subjects and two separate controls,
+route and setup. The scored queue is the six admitted subjects and two controls,
 three replicates, P then C, levels 1 through 16. Gates do not run that queue.
 
 Watchdog records calibrated phase baselines/windows. Only meaningful counters
@@ -45,11 +44,18 @@ sys.path and the resolved executable inside the allowed interpreter prefix.
 
 Results page
 
-Procfile serves comparison.results on 127.0.0.1 at $PORT, reading $DATA/journal.jsonl.
-For local verification, use port 18080. The read-only page renders the journal,
-all subjects and separate controls, P/C matrices and provisional results.
-Incomplete scored coverage does not produce final rankings. Reading a missing
-journal does not create one. No LAN-reachable service is established by this file.
+comparison/page.py is the sole renderer. python3 -m comparison.page writes
+~/.hermes/artifacts/test-comparison/site/index.html; existing infrastructure
+serves it at http://192.168.50.100:18080/. Do not start a LAN server or edit
+scaffolding. comparison/results.py retains scoring, ranking and read-only
+journal access, without rendering or serving.
+
+The tuning controller writes site-state.json after every state change and
+invokes that renderer. steps.tuning.status is running during tuning. Every
+admitted model has a tuning record: done, total=28, running, setup, note.
+The 28 runs are 24 search trials and four holdouts; speed probes do not count.
+ops-status.json describes current work and the next stage. Controls use default
+setups only in scoring, disclosed on the page, unranked and nongating.
 
 Owner notification and gate command
 
@@ -62,27 +68,19 @@ schema, including integer ts, hermes agent, delegation chain, purpose and URL.
 Default external status is BOARD_FOLDER.parent/.workboard/status.json.
 No Telegram credential is read by the notifier.
 
-IMPORTANT: the current receipt matcher is a strict synthetic-test protocol,
-not a verified implementation of the owner's collector status schema. Unknown
-status fails closed. A local append/readback is not owner delivery. Until the
-real collector status schema can be inspected in an authorized environment,
-this adapter cannot establish that the owner received a notice. In board mode,
-the CLI blocks before inferctl or inference when its start notice is unconfirmed.
-It does not currently wait for a minute-cadence real collector to acknowledge a
-new start.
+For tuning use ArtifactBoardChannel: append the same board events/progress
+schema to ~/.hermes/artifacts/test-comparison/board/events.jsonl and log.txt.
+An external relay forwards these to the owner. Notes include the page URL.
+Durable local acknowledgment means spool acceptance, not owner delivery; no
+additional receipt protocol is required. Failed local writes stop inference.
 
-Sponsor-authorized exception for initial eligibility gates only:
-
-python3 -m comparison.gates ARTIFACT_DIRECTORY --local-notices
-
-This explicit option uses the existing LocalSink at
-ARTIFACT_DIRECTORY/local-notices.jsonl. Receipts in journal.jsonl are marked
-channel=local-only: durable local append/readback, not owner-channel delivery.
-An unconfirmed local start still blocks before inferctl. --local-notices cannot
-be combined with --board-folder, --results-url or --board-status. Without it,
-both --board-folder and --results-url remain required and board delivery remains
-fail-closed. This exception does not authorize tuning, pilot or scored rounds;
-their notification requirements remain fail-closed.
+Step 4 command: python3 -m comparison.tuning --artifacts ARTIFACT_DIRECTORY.
+The runner discovers supported settings and bootstrap limits, measures watchdog
+baselines from retained gate telemetry, runs six four-cell setups plus four
+holdouts per admitted subject, and freezes only after passing holdouts. Usage
+allowances use that subject's own completed samples times four; ceiling hits
+stop for sponsor review. Launch with nohup; store its PID in the artifact root's
+runner.pid. The external supervisor waits for exit; do not poll the runner.
 
 Initial gates switch and identify subjects through inferctl and use provider
 adlerbot through the real Hermes SDK for the trivial job. Job instrumentation

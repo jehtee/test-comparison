@@ -1,8 +1,7 @@
 # Design: local-model agentic comparison
 
-Status: proposed for sponsor review; step 1 only. Nothing in this document
-asserts that a host, model, checker, or runtime has been tested. No scored run
-may begin until the sponsor approves this design and the later gates pass.
+Status: initial gate complete; step 4 disjoint tuning authorized for six admitted
+subjects. Pilot and scoring remain later stages, subject to sponsor review.
 
 ## 1. Scope, authority, and open facts
 
@@ -10,19 +9,20 @@ The builder is the owner-selected GPT-6.1-Sol (openai-codex), not a subject.
 Claude reviews the design, every failed attempt, and the results; Hermes builds
 and executes. Controls never gate entry or enter the local ranking.
 
-Use exactly these subject identifiers and engines from BRIEF.md:
+Tune exactly these admitted subject identifiers and engines:
 
 | Subject | Engine |
 | --- | --- |
 | TensorFold/Laguna-S-2.1-MLX-4bit | MLX |
-| mlx-community/Devstral-Small-2-24B-Instruct-2512-4bit | MLX |
 | mlx-community/KAT-Coder-V2.5-Dev-OptiQ-4bit | MLX |
-| mlx-community/Mistral-Small-4-119B-2603-4bit | MLX |
 | mlx-community/Qwen3.8-27B-4bit | MLX |
-| mlx-community/Qwen3.8-Flash-Next-4bit | MLX |
 | mlx-community/gemma-4-31b-it-4bit | MLX |
-| mlx-community/gpt-oss-120b-MXFP4-Q8 | MLX |
 | inkling-2-mini | Ollama |
+| qwen3.8-flash-next:125b-mlx | Ollama |
+
+Mistral-Small-4 and Devstral are excluded for model failure. The final gate
+rulings are results/sponsor-ruling-gate-20261128.md and results/gate-verdicts.json.
+Flash-Next passed on Ollama at 36.5 tokens/s; the obsolete MLX route is not used.
 
 Implementation must discover routes, exact model identities, loading controls,
 authentication, telemetry, and supported Hermes interfaces; never substitute
@@ -134,8 +134,8 @@ Execution order is fixed:
 
 1. Build generators, references, checkers, and isolated pilot/tuning seed sets;
    pass checker validation, then every subject through section 3's initial gate
-   before any reference run, probe, or tuning.
-2. Measure reference usage and run disjoint tuning, including holdouts; freeze
+   before tuning. The initial gate is now complete.
+2. Run disjoint tuning, including holdouts; freeze
    one setup per model. No scored instances exist in subject-visible storage.
 3. Pilot with frozen setups and disjoint seeds; publish all exposure/results.
    In each family require P1/C1 passed by every eligible local subject in at
@@ -172,7 +172,7 @@ checker hashes, and independent oracle cross-check results. The sponsor reviews
 ambiguous requirements and failed validation. Any changed task/check/reference
 invalidates its gate and every scored result affected by that change.
 
-Directly after build/check validation, before any reference run, probe or tuning,
+Directly after build/check validation, before tuning,
 every subject takes one initial gate at its recorded engine/Hermes defaults:
 load through its declared engine, read a fixture, write a specified JSON
 transformation in a trivial real-path Hermes job, and check the result. Exercise
@@ -189,14 +189,12 @@ buffered/nonmeasurable interval is an explicit open test fault, not an invented
 rate. Job streams and engine-log markers are not speed measurement routes.
 Confirm inferctl engine/model/PID identity before and after every subject.
 Continue the full roster despite subject failures; do not begin tuning/scoring.
-For ambiguous Devstral/Mistral textual calls, only pre-parser raw engine token
-evidence can distinguish a generated-but-stripped [TOOL_CALLS] marker (test fault)
-from a never-generated marker (model failure). If unavailable, attribution stays
-test fault still open; post-parser text alone cannot justify exclusion.
+The sponsor has adjudicated Devstral's unexecuted textual write and Mistral's
+five incorrect reversals as model failures; these exclusions are final.
 Below 15 tokens/s or unable to complete the job for a non-test-fault reason:
 exclude with evidence and sponsor-reviewed attribution; spend nothing further
 on that subject. Fix test faults and rerun the gate, never penalize the model.
-Accessible controls take the real-path gate but are exempt from the speed floor.
+Controls gate nothing and are exempt from the speed floor.
 Report scored-run decode throughput and full wall time separately.
 
 ## 4. Per-model tuning, separate from scoring
@@ -215,7 +213,8 @@ break coverage ties by published fixed option order, not trial outcomes.
 Subagents use the same subject and aggregate budget, never a frontier helper.
 Retain all trials; select by checks then speed, confirm on holdouts, and freeze
 one setup per model before scoring. Claim only best observed within this search,
-not global optimality. Apply the same procedure to accessible controls.
+not global optimality. Sonnet and Terra are not tuned: they use their default
+setups in the scored round, disclosed on the page, outside local ranking.
 
 Tuning allocation is six candidate setups, each tried on all four cells:
 planning-small, planning-large, coding-small, coding-large. Small cells match
@@ -232,7 +231,7 @@ makes tuning inconclusive; no picking another setup using holdout feedback.
 
 The common per-model tuning allocation is 7 × (Bps + Bpl + Bcs + Bcl): six
 four-cell candidates plus holdouts, using section 8's measured cell allowances.
-Thinking/subagents count; reference/probe costs are separate. Publish numeric
+Thinking/subagents count; direct speed-probe costs are separate. Publish numeric
 allowances and extensions before use. Raise them for larger observed usage;
 never borrow later trials' coverage for an earlier candidate. If resources
 cannot cover tuning, stop for design revision, not an under-tuned winner.
@@ -287,10 +286,11 @@ Git contains manifests, compact check evidence, classifications and rationale,
 setup/throughput summaries, and results pages, not workspaces or bulk artifacts.
 Redact secrets.
 
-Notification delivery is a gate: test the owner channel and record delivery
-confirmation from the channel, not a reply by the owner. Send start, fault/stall,
-round-complete and round-stopped notices with counts and report location. Journal
-and retry failed deliveries; never claim an undelivered stop was notified.
+Write start, progress, fault/stall and completion notices to
+~/.hermes/artifacts/test-comparison/board/events.jsonl and log.txt using the
+existing board schema, with http://192.168.50.100:18080/ in the notes. An external
+relay forwards these to the owner; durable local writes are not delivery receipts.
+Do not change scaffolding or start a LAN server.
 
 ## 6. Outcomes and sponsor adjudication
 
@@ -331,69 +331,36 @@ gap. Publish pairwise comparisons and spreads; if pairwise rules form a cycle,
 show the conflict rather than inventing a consistent total order. Equal speeds
 remain tied. Report differing planning/coding rankings, not an overall rank.
 
-One live results page per round reads only the runner's journal, never drives
-the run, and refreshes automatically throughout execution. It shows:
-- A visual map of every model × kind × rung × replicate, including controls,
-  with states: not run, running, pass, model failure, test fault, pending sponsor
-  review, excluded. Loading/grading remain running with the phase shown.
-- Results so far: three scores, median and spread, per-kind rankings with
-  speed-decided orderings marked, tokens/s and setup/revision per model, controls
-  alongside outside local ranks, exclusions, latency, faults/retries and evidence.
-  Incomplete scores/rankings are provisional and missing cells remain visible.
-- Current model, task, replicate, elapsed time, last progress and the queue.
-At round end, freeze and commit this same page as the per-round results page,
-not a second report. Commit manifests and the sponsor's findings note reviewing
-rankings, failures and limitations too, in later steps; no commit in this step.
+comparison/page.py is the sole results page; do not redesign it. After every
+state change run python3 -m comparison.page. It reads site-state.json and
+ops-status.json under ~/.hermes/artifacts/test-comparison and writes
+site/index.html, served externally at http://192.168.50.100:18080/.
+Per-model tuning records contain done, total=28, running, setup and note.
+Mark steps.tuning running during tuning. Controls use untuned defaults and
+are shown separately, never ranked. Scoring and ranking remain in
+comparison/results.py, without another renderer or server.
 
 ## 8. Two-day envelope and one-change rounds
 
-GPT-6.1-Sol (openai-codex), the non-subject builder, produces the complete
-Hermes reference runs on unscored instances of every rung and all four tuning
-cells after the initial gate and before subject tuning. These are usage samples,
-not the deterministic grading oracle. Repeat affected reference runs
-after the one allowed resize, before scored fixtures/ceilings are frozen.
-Probe supported thinking modes on disjoint tuning instances with initial
-generation ceilings derived from completed references using the fourfold rule
-below; record hard limits and refer every ceiling hit to sponsor review.
-For each tuning cell, B is four times the largest completed aggregate token
-usage across builder references and subject probes/trials, including thinking
-and subagents. Raise B when observations require it; censored samples cannot
-establish adequacy. This supplies section 4's common tuning allocation.
+No Sol reference-agent runs are performed. Deterministic grading references
+remain checker tests, not model usage samples. For each subject and tuning cell,
+B is four times its largest completed aggregate tuning usage, including
+thinking and any subagents. Bootstrap the first cell from the discovered runtime
+generation default; an unset default adds no cap to the first trial. Disclose
+this before use. Retain usage and raise B as completed
+observations require. Censored runs cannot establish adequacy. Scoring ceilings
+come from subjects' completed tuning usage under the same fourfold rule; publish
+numeric ceilings and verify context/provider headroom before scoring.
+Every generation/session ceiling hit stops for sponsor review, not automatic
+model failure. Never reduce headroom to meet the schedule.
 
-Scoring ceilings likewise use four times the largest completed reference,
-tuning, or pilot usage at that rung or a larger size across models/modes.
-Publish samples and numeric ceilings before scoring; verify context/provider
-headroom. Missing telemetry or tighter hard limits require sponsor review.
-Ceilings never derive from speed or the schedule. A hit is pending review,
-not automatic failure: preserve evidence, raise inadequate limits, and rerun
-affected cells consistently. Report hits and censored usage, including zeros,
-per model/family/phase; section 6 governs adjudication and incomplete rankings.
-
-The compact ladders retain 1,056 attempts: 11 models × 2 families × 16 rungs ×
-3 replicates. The following are planning assumptions, NOT measurements or
-limits: mean aggregate output of 1,200 tokens per P attempt and 2,400 per C
-attempt (including thinking/subagents), effective decode 25 tokens/s for every
-route, 30 seconds per attempt for prefill/tools/checks/journaling/notifications,
-one hour total model loading, and 25% retry reserve on attempt time. Compact
-outputs and interaction difficulty, rather than bulk, motivate these targets.
-
-| Scored-round projection | Central | High-usage sensitivity |
-| --- | --- | --- |
-| Mean generated tokens per attempt | 1,800 | 2,200 |
-| Decode rate (tokens/s) | 25 | 25 |
-| Other seconds per attempt | 30 | 35 |
-| Generation hours | 21.12 | 25.81 |
-| Other attempt hours | 8.80 | 10.27 |
-| 25% retry reserve hours | 7.48 | 9.02 |
-| Loading hours | 1.00 | 1.00 |
-| Total scored-round hours | 38.40 | 46.10 |
-
-Formula: 1,056 × (tokens / rate + other seconds) / 3,600 × 1.25 + 1.
-This projects the scored round inside about two days, not preparation too.
+The scored roster is six admitted subjects plus two default-setup controls,
+each taking two families, sixteen rungs and three replicates. The superseded
+roster's numerical projection is withdrawn, not a run limit.
 Before admission, replace assumptions with per-model/rung pilot usage/rates
 and measured overhead, publishing central and conservative projections. The
 15-token/s eligibility floor does not establish schedule feasibility. Report
-reference/probe, tuning, pilot, scoring, and combined costs separately; list
+direct-probe, tuning, pilot, scoring, and combined costs separately; list
 build and sponsor wait separately. If the measured scored round exceeds about
 48 hours, use only the remaining resize allowance in section 2, or stop for
 sponsor revision. Never omit subjects/trials/replicates or reduce headroom to
@@ -409,7 +376,7 @@ an explicitly revised round, not an undocumented second intervention.
 
 ## 9. Next gate
 
-Sponsor review of this revised design; no implementation, host/model calls,
-tuning, scoring, or commits in this step.
+Complete disjoint tuning, then sponsor review before pilot. The detached tuning
+runner stops before pilot; a supervisor waits for its exit.
 
 

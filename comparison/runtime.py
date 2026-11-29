@@ -17,13 +17,73 @@ def dump(path, data):
     path.write_text(json.dumps(data, indent=2, default=str) + "\n")
 
 
+class GenerationCeiling(RuntimeError):
+    pass
+
+
+def tuning_options(agent_class):
+    """Discover explicit constructor controls, never treating **kwargs as support."""
+    import inspect
+    signature = inspect.signature(agent_class)
+    names = ('context_length', 'reasoning_config', 'temperature', 'top_p',
+             'max_iterations', 'max_tokens')
+    supported = [name for name in names if name in signature.parameters]
+    defaults = {name: signature.parameters[name].default for name in supported
+                if signature.parameters[name].default is not inspect.Parameter.empty}
+    return {'agent_parameters': supported, 'defaults': defaults,
+            'subagents': {'supported': False, 'reason': 'registered broker surface excludes delegation'},
+            'concurrency': 1, 'request_parameters': ['max_tokens']}
+
+
+def tuning_kwargs(setup, agent_class):
+    supported = tuning_options(agent_class)['agent_parameters']
+    merged = {}
+    if setup.get('subagents') != {}:
+        raise RuntimeError('subagents unsupported within isolated broker surface')
+    for dimension in ('context', 'thinking', 'sampling', 'session'):
+        values = setup[dimension]
+        if not isinstance(values, dict) or set(values) - set(supported) or set(values) & set(merged):
+            raise RuntimeError('unsupported or conflicting tuning constructor option')
+        merged.update(values)
+    return merged
+
+
 class Recorder:
-    def __init__(self, root):
+    def __init__(self, root, generation_ceiling=None, request_limit=None):
         self.root = root
+        if request_limit is not None and (type(request_limit) is not int or request_limit <= 0):
+            raise RuntimeError('request generation limit must be a positive discovered integer')
+        self.request_limit = request_limit
+        self.generation_ceiling = generation_ceiling
         self.lock = threading.Lock()
         self.request_lock = threading.Lock()
         self.counter = 0
         self.samples = []
+
+    def request_budget(self, kwargs):
+        if self.generation_ceiling is None:
+            return kwargs
+        used = 0
+        for sample in self.samples:
+            tokens = (sample.get('usage') or {}).get('completion_tokens')
+            if not sample.get('complete') or type(tokens) is not int or tokens < 0:
+                raise RuntimeError('missing aggregate usage; cannot enforce tuning allowance')
+            used += tokens
+        remaining = self.generation_ceiling - used
+        if remaining <= 0:
+            raise GenerationCeiling('aggregate tuning generation ceiling')
+        kwargs = dict(kwargs)
+        key = 'max_completion_tokens' if kwargs.get('max_completion_tokens') is not None else 'max_tokens'
+        limits = [remaining]
+        if self.request_limit is not None:
+            limits.append(self.request_limit)
+        if type(kwargs.get(key)) is int and kwargs[key] > 0:
+            limits.append(kwargs[key])
+        kwargs[key] = min(limits)
+        if key == 'max_completion_tokens':
+            kwargs.pop('max_tokens', None)
+        return kwargs
+
     def event(self, kind, **data):
         record = {"kind": kind, "monotonic": time.monotonic(),
                   "time": time.time(), **data}
@@ -41,6 +101,7 @@ class Recorder:
             if not recorder.request_lock.acquire(blocking=False):
                 raise RuntimeError('recorder requires one sequential inference request')
             try:
+                kwargs = recorder.request_budget(kwargs)
                 recorder.counter += 1
                 index = recorder.counter
                 recorder.event("request", index=index, request=kwargs)
@@ -196,12 +257,20 @@ def register_brokers(broker, family):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("config", type=Path)
+    parser.add_argument("config", type=Path, nargs='?')
+    parser.add_argument('--describe-options', action='store_true')
     args = parser.parse_args()
+    if args.describe_options:
+        from run_agent import AIAgent
+        print(json.dumps(tuning_options(AIAgent), sort_keys=True))
+        return
+    if args.config is None:
+        parser.error('config required unless --describe-options')
     config = json.loads(args.config.read_text())
     root = args.config.resolve().parent
-    recorder = Recorder(root)
+    recorder = Recorder(root, config.get('generation_ceiling'), config.get('generation_request_limit'))
     agent = None
+    workspace = None
     try:
         # Resolve the explicitly requested provider, not the default or a fallback.
         from hermes_cli.runtime_provider import resolve_runtime_provider
@@ -225,8 +294,10 @@ def main():
         broker = Broker(workspace, config, recorder)
         allowed = register_brokers(broker, config["family"])
         from run_agent import AIAgent
+        overrides = tuning_kwargs(config['tuning_setup'], AIAgent) if 'tuning_setup' in config else {}
+        recorder.event('tuning_options', discovered=tuning_options(AIAgent), applied=overrides)
         recorder.instrument()
-        agent = AIAgent(model=config["model"], provider=runtime["provider"],
+        agent = AIAgent(**overrides, model=config["model"], provider=runtime["provider"],
                         requested_provider="adlerbot", api_key=runtime["api_key"],
                         base_url=runtime["base_url"], api_mode=runtime["api_mode"],
                         enabled_toolsets=["comparison"],
@@ -244,7 +315,8 @@ def main():
             raise RuntimeError(f"Unexpected tool surface: {sorted(agent.valid_tool_names)}")
         agent._persist_disabled = True
         recorder.event("configuration", tools=sorted(allowed), model=agent.model,
-                       sampling="unmodified Hermes/engine defaults", token_cap="per-request parameters; no override",
+                       sampling=config.get('tuning_setup', {}).get('sampling', 'unmodified Hermes/engine defaults'),
+                       token_cap=config.get('generation_ceiling', 'per-request parameters; no override'),
                        workspace=str(workspace.path), input_hashes=workspace.hashes(),
                        hermes_python=sys.executable, context_length=getattr(agent, "context_length", None))
         if config.get("dry_run"):
@@ -258,6 +330,12 @@ def main():
              "session_completion_tokens": agent.session_completion_tokens,
              "iteration_limit": agent.iteration >= agent.max_iterations if hasattr(agent, "iteration") else False})
         recorder.event("finished", gate_stages=broker.stage)
+    except GenerationCeiling as exc:
+        recorder.event('generation_ceiling', error=str(exc))
+        if workspace is not None:
+            workspace.collect(root / 'collected')
+        dump(root / 'worker-result.json', {'status': 'pending_review', 'reason': 'generation_ceiling',
+                                           'samples': recorder.samples})
     except BaseException as exc:
         import traceback
         recorder.event("worker_fault", error=str(exc), traceback=traceback.format_exc())
