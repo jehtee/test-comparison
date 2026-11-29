@@ -321,6 +321,8 @@ def monitor_process(command, cwd, logfile, runner, attempt_id, watchdog, progres
     Never wrap trusted Hermes in sandbox_command. Adapter owns launch allowlist.
     """
     attempt = runner.state()["attempts"][attempt_id]
+    watchdog.windows = {phase: max(window, 3 * poll)
+                        for phase, window in watchdog.windows.items()}
     runner.journal.append("watchdog_calibration", attempt_id=attempt_id,
                           baselines=watchdog.baselines, margin=watchdog.margin,
                           windows=watchdog.windows, generation_ceiling=watchdog.ceiling)

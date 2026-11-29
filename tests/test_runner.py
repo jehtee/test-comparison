@@ -199,6 +199,49 @@ class RunnerTests(unittest.TestCase):
         observations = [e["time"] for e in events if e["kind"] == "progress"]
         self.assertGreater(observations[-1] - observations[0], window)
 
+    def tool_sampling_floor_actor(self, duration):
+        baselines = []
+        tool_input = self.root / 'tool-input.txt'
+        tool_input.write_text('synthetic tool input')
+        for delay in (0.001, 0.003, 0.005):
+            started = time.monotonic()
+            while time.monotonic() - started < delay:
+                tool_input.read_bytes()
+            baselines.append(time.monotonic() - started)
+        interval = 0.1
+        self.assertLess(4 * max(baselines), interval)
+        cell = self.one()
+        watch = Watchdog({"tool": baselines, "decode": [1]}, 4, None)
+        observed = []
+        def progress():
+            observed.append(time.monotonic())
+            return {"phase": "tool", "counters": {
+                "completed_tools": min(len(observed), 2)}}
+        result = monitor_process(
+            [sys.executable, "-c", f"import time; time.sleep({duration})"],
+            self.root, self.root / "tool.log", self.runner, cell["attempt_id"],
+            watch, progress, lambda route: True, poll=interval)
+        self.assertGreater(observed[-1] - observed[0], interval)
+        self.assertEqual(watch.windows['tool'], 3 * interval)
+        self.assertEqual(watch.windows['decode'], 4)
+        calibration = next(e['data']['windows'] for e in self.journal.read()
+                           if e['kind'] == 'watchdog_calibration')
+        self.assertEqual(calibration, watch.windows)
+        return result, cell, watch, observed
+
+    def test_tool_sampling_floor_allows_slow_tool(self):
+        result, cell, _, _ = self.tool_sampling_floor_actor(0.24)
+        self.assertEqual(result, 0)
+        self.assertEqual(self.runner.state()['attempts'][cell['attempt_id']]['state'], 'running')
+        self.runner.outcome(cell['attempt_id'], 'pass')
+
+    def test_tool_sampling_floor_detects_no_progress(self):
+        result, cell, watch, observed = self.tool_sampling_floor_actor(2)
+        self.assertEqual(result, 'pending_review')
+        self.assertGreater(observed[-1] - observed[1], watch.windows['tool'])
+        outcome = self.runner.state()['attempts'][cell['attempt_id']]
+        self.assertEqual(outcome['provisional']['reason'], 'inactivity')
+
     def test_notifier_retries_confirmation_and_restart(self):
         sink = LocalSink(self.root / "sink.jsonl")
         calls = []
