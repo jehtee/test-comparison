@@ -243,7 +243,7 @@ class Watchdog:
         self.phase, self.previous, self.last_tool = None, {}, None
         self.changed, self.loops, self.history = clock(), 0, []
 
-    def observe(self, phase, counters=None, tool=None):
+    def observe(self, phase, counters=None, tool=None, worker_progress=False):
         if phase not in self.windows:
             raise ValueError("uncalibrated phase: " + phase)
         now, counters = self.clock(), counters or {}
@@ -253,10 +253,10 @@ class Watchdog:
         # Heartbeats, elapsed clocks and token estimates are deliberately ignored.
         keys = ("load_steps", "request_steps", "prefill_tokens", "decode_tokens",
                 "completed_tools", "artifact_changes", "checks")
-        advanced = any(counters.get(k, 0) > self.previous.get(k, 0) for k in keys)
-        if advanced:
+        advanced = any(counters.get(k, 0) != self.previous.get(k, 0) for k in keys)
+        if advanced or worker_progress:
             self.changed = now
-        self.previous = {k: max(counters.get(k, 0), self.previous.get(k, 0)) for k in keys}
+        self.previous = {k: counters.get(k, 0) for k in keys}
         if tool is not None:
             # Adapter calls once per COMPLETED tool. signature must normalize args;
             # changed=True only on verified artifact/check/state improvement.
@@ -332,10 +332,31 @@ def monitor_process(command, cwd, logfile, runner, attempt_id, watchdog, progres
                                    start_new_session=True, close_fds=True)
         runner.journal.append("actor", attempt_id=attempt_id, pid=process.pid,
                               logfile=str(logfile))
+        previous_cpu, previous_size = 0.0, os.fstat(output.fileno()).st_size
         try:
             while process.poll() is None:
                 sample = progress()
-                reason = watchdog.observe(**sample)
+                listing = subprocess.run(["/bin/ps", "-axo", "pid=,ppid=,time="],
+                                         capture_output=True, text=True, check=True).stdout
+                processes = {}
+                for line in listing.splitlines():
+                    pid, parent, elapsed = line.split()
+                    parts = elapsed.split(":")
+                    cpu = sum(float(value) * 60 ** index
+                              for index, value in enumerate(reversed(parts)))
+                    processes[int(pid)] = (int(parent), cpu)
+                pids = {process.pid}
+                while True:
+                    expanded = pids | {pid for pid, (parent, _) in processes.items()
+                                       if parent in pids}
+                    if expanded == pids:
+                        break
+                    pids = expanded
+                cpu = sum(processes[pid][1] for pid in pids if pid in processes)
+                size = os.fstat(output.fileno()).st_size
+                reason = watchdog.observe(**sample, worker_progress=(
+                    cpu > previous_cpu or size > previous_size))
+                previous_cpu, previous_size = cpu, size
                 runner.journal.append("progress", attempt_id=attempt_id, **sample)
                 if reason:
                     cancel_tree(process)

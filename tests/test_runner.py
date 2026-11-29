@@ -242,6 +242,41 @@ class RunnerTests(unittest.TestCase):
         outcome = self.runner.state()['attempts'][cell['attempt_id']]
         self.assertEqual(outcome['provisional']['reason'], 'inactivity')
 
+    def test_tool_frozen_counters_with_cpu_progress_exceeds_floor(self):
+        cell = self.one()
+        watch = Watchdog({'tool': [0.001]}, 4, None)
+        burn = ('import time; end = time.monotonic() + 1.2\n'
+                'while time.monotonic() < end: pass')
+        script = (f'import subprocess,sys; '
+                  f'subprocess.run([sys.executable, "-c", {burn!r}], check=True)')
+        result = monitor_process(
+            [sys.executable, '-c', script], self.root, self.root / 'cpu.log',
+            self.runner, cell['attempt_id'], watch,
+            lambda: {'phase': 'tool', 'counters': {'completed_tools': 0}},
+            lambda route: True, poll=0.1)
+        self.assertEqual(result, 0)
+        self.assertEqual(watch.windows['tool'], 3 * 0.1)
+        observations = [e['time'] for e in self.journal.read() if e['kind'] == 'progress']
+        self.assertGreater(observations[-1] - observations[0], watch.windows['tool'])
+        self.assertEqual((self.root / 'cpu.log').stat().st_size, 0)
+        self.assertEqual(self.runner.state()['attempts'][cell['attempt_id']]['state'], 'running')
+
+    def test_tool_frozen_counters_without_cpu_or_output_is_inactive(self):
+        cell = self.one()
+        watch = Watchdog({'tool': [0.001]}, 4, None)
+        result = monitor_process(
+            [sys.executable, '-c', 'import time; time.sleep(2)'],
+            self.root, self.root / 'sleep.log', self.runner, cell['attempt_id'], watch,
+            lambda: {'phase': 'tool', 'counters': {'completed_tools': 0}},
+            lambda route: True, poll=0.1)
+        self.assertEqual(result, 'pending_review')
+        self.assertEqual(watch.windows['tool'], 3 * 0.1)
+        observations = [e['time'] for e in self.journal.read() if e['kind'] == 'progress']
+        self.assertGreater(observations[-1] - observations[0], watch.windows['tool'])
+        self.assertEqual((self.root / 'sleep.log').stat().st_size, 0)
+        outcome = self.runner.state()['attempts'][cell['attempt_id']]
+        self.assertEqual(outcome['provisional']['reason'], 'inactivity')
+
     def test_notifier_retries_confirmation_and_restart(self):
         sink = LocalSink(self.root / "sink.jsonl")
         calls = []
