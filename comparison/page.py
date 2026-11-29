@@ -87,7 +87,8 @@ def _run_cell(run):
     head = LABEL.get(status, status)
     if score is not None:
         head = f"{score}/{RUNGS} · {head}"
-    note = run.get("note", "")
+    note = str(run.get("note", ""))
+    note = "" if note.lstrip().startswith(("{", "[")) else note[:90]
     body = f"<b>{_e(head)}</b>" + (f"<div class=note>{_e(note)}</div>" if note else "")
     return f"<td class={CSS.get(status, 'na')}>{body}</td>"
 
@@ -99,7 +100,8 @@ def _family_cells(record, out):
         for i in range(3):
             run = runs[i] if i < len(runs) else {}
             cells.append("<td class=skip></td>" if out else _run_cell(run))
-        scores = [r.get("score") for r in runs if r.get("score") is not None]
+        scores = [r.get("score") for r in runs
+                  if r.get("score") is not None and r.get("status") in ("pass", "model_failure")]
         if out or len(scores) < 3:
             cells.append("<td class=score></td>")
         else:
@@ -112,15 +114,33 @@ def _tuning_cell(t, out):
     if out:
         return "<td class=skip></td>"
     if not t:
-        return "<td class=na><b>not run</b><div class=note>6 setups × 4 cells + 4 holdouts</div></td>"
+        return "<td class=na><b>not run</b></td>"
     done, total = t.get("done", 0), t.get("total", 28)
-    count = t.get("setup_count", 6)
-    coverage = f"<div class=note>{count} setups × 4 cells + 4 holdouts</div>"
     if t.get("setup"):
-        return f"<td class=ok><b>setup chosen</b>{coverage}<div class=note>{_e(t['setup'])}</div></td>"
-    css = "run" if t.get("running") else "na"
-    note = f"<div class=note>{_e(t.get('note', ''))}</div>" if t.get("note") else ""
-    return f"<td class={css}><b>{done}/{total} runs</b>{coverage}{note}</td>"
+        word, css = ("inconclusive", "warn") if t.get("inconclusive") else ("setup chosen", "ok")
+        return f"<td class={css}><b>{word}</b><div class=note>{done}/{total} runs</div></td>"
+    return f"<td class={'run' if t.get('running') else 'na'}><b>{done}/{total} runs</b></td>"
+
+
+def setup_text(setup):
+    """One short line for the model's chosen setup: context, thinking, sampling."""
+    if not isinstance(setup, dict):
+        return ""
+    parts = []
+    ctx = (setup.get("context") or {}).get("context_length")
+    if ctx:
+        parts.append(f"context {round(ctx / 1024)}K")
+    think = json.dumps(setup.get("thinking") or {})
+    if '"enable_thinking": false' in think or '"reasoning_effort": "none"' in think:
+        parts.append("thinking off")
+    elif "enable_thinking" in think or "reasoning_effort" in think:
+        parts.append("thinking on")
+    temp = ((setup.get("sampling") or {}).get("request_overrides") or {}).get("temperature")
+    if temp is not None:
+        parts.append(f"temperature {temp}")
+    if setup.get("subagents"):
+        parts.append("subagents on")
+    return " · ".join(parts)
 
 
 def step_status(state, ops):
@@ -193,12 +213,15 @@ def render():
         v = verdicts.get(full, {})
         out_model = v.get("verdict") == "out"
         tps = speeds.get(full)
-        gate_body = (f"<b>{'out' if out_model else 'passed'}</b>"
+        word = {"in": "passed", "out": "out"}.get(v.get("verdict"), "pending")
+        gate_body = (f"<b>{word}</b>"
                      f"<div class=note>{f'{tps:.1f} tok/s' if tps else 'no speed'} · {_e(sizes.get(full, '?'))}</div>")
         if v.get("reason"):
             gate_body += f"<div class=note>{_e(v['reason'])}</div>"
         gate_css = "bad" if out_model else "ok" if v.get("verdict") == "in" else "na"
-        row = [f"<td class=name><b>{_e(short)}</b><div class=note>{_e(full)}</div></td>",
+        st = setup_text((tuning.get(full) or {}).get("setup"))
+        row = [f"<td class=name><b>{_e(short)}</b><div class=note>{_e(full)}</div>"
+               + (f"<div class=note>Setup: {_e(st)}</div>" if st else "") + "</td>",
                f"<td class={gate_css}>{gate_body}</td>",
                _tuning_cell(tuning.get(full), out_model)]
         row += _family_cells(scored.get(full), out_model)
@@ -216,7 +239,7 @@ def render():
         row += _family_cells(scored.get(full), False)
         out.append("<tr>" + "".join(row) + "</tr>")
     out += ["</table></div>",
-            "<p class=facts>Each run cell: rungs passed out of 16, its outcome and a one-line reason. "
+            "<p class=facts>Each run cell: rungs passed out of 16 and its outcome. "
             "Median is of three runs; a gap between two models counts only if it is larger than both spreads. "
             "A test fault never counts against a model; it is fixed and rerun.</p>"]
     return "\n".join(out)
