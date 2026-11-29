@@ -130,6 +130,10 @@ class Progress:
             self.notifier.send('progress', step='subject-progress', model=self.model,
                                phase=self.phase, counters=dict(self.counters))
             self.notified_counters = dict(self.counters)
+        self.counters['stream_bytes'] = sum(path.stat().st_size for path in
+            [self.root / 'response-stream.bin', *self.root.glob('probe-*/response-stream.bin'),
+             *self.root.glob('probe-*/response.sse')]
+            if path.exists())
         return {'phase': self.phase, 'counters': dict(self.counters), 'tool': tool}
 
 
@@ -181,12 +185,8 @@ def run_gate(root, model, journal, notifier):
     if before['engine'] != engine:
         raise RuntimeError('served engine mismatch')
     controller(root, 'engine-log-before', 'log', '--lines', '200')
-    # Initial-gate bootstrap allowance, not a task wall-clock timeout. Normal
-    # runs require per-model phase calibration from this retained evidence.
-    allowance = max(300, load_seconds * 3)
-    policy = {'request': allowance, 'prefill': allowance, 'decode': 120, 'tool': 150}
-    dump(root / 'watchdog-policy.json', {'bootstrap': True, 'inactivity': policy,
-                                        'load_seconds': load_seconds, 'generation_ceiling': 8192})
+    dump(root / 'watchdog-policy.json', {'inactivity_seconds': 300,
+                                        'generation_ceiling': 8192})
     attempt = str(root) + ':1'
     journal.append('queue', cells=[dict(cell_id=str(root), attempt_id=attempt,
         round='initial-gate', model=model, family='gate', level=0, replicate=1,
@@ -210,7 +210,7 @@ def run_gate(root, model, journal, notifier):
 
     progress = Progress(root, notifier, model)
     monitored = monitor_process(command, REPO, root / 'worker.log', runner, attempt,
-                                Watchdog({k: [v] for k, v in policy.items()}, 2, 8192),
+                                Watchdog(8192),
                                 progress, health, notifier=notifier, poll=1)
     progress()  # Retain substantive final counters even if the actor exited between polls.
     dump(root / 'monitor-result.json', monitored)

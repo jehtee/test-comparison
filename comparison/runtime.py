@@ -163,6 +163,17 @@ class Recorder:
                     dump(recorder.root / "samples.json", recorder.samples)
                     recorder.request_lock.release()
                     return response
+                wire = getattr(response, 'response', None)
+                if wire is not None:
+                    original_raw = wire.iter_raw
+                    def iter_raw(chunk_size=None):
+                        for data in original_raw(chunk_size):
+                            # Includes partial SSE frames and keepalives before SDK parsing.
+                            if data:
+                                with (recorder.root / 'response-stream.bin').open('ab') as stream:
+                                    stream.write(data)
+                            yield data
+                    wire.iter_raw = iter_raw
                 return MeasuredStream(response, recorder, index, start,
                                       release=recorder.request_lock.release)
             except BaseException:

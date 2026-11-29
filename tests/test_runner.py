@@ -106,22 +106,17 @@ class RunnerTests(unittest.TestCase):
 
     def test_watchdog_progress_not_fixed_clock_and_heartbeat_ignored(self):
         now = [0.0]
-        watch = Watchdog({"running": [0.01, 0.02], "grading": [0.04]}, 3, 10000,
-                         clock=lambda: now[0])
-        self.assertAlmostEqual(watch.windows["running"], 0.06)
+        watch = Watchdog(10000, clock=lambda: now[0], window=0.06)
+        self.assertEqual(Watchdog(None).window, 300)
         for counter in range(100):
             now[0] += 0.05
-            self.assertIsNone(watch.observe("running", {"decode_tokens": counter}))
+            self.assertIsNone(watch.observe("running", {"stream_bytes": counter}))
         now[0] += 0.07
-        self.assertEqual(watch.observe("running", {"decode_tokens": 99, "heartbeat": 1000}), "inactivity")
-        self.assertIsNone(watch.observe("grading", {"checks": 1}))
-        now[0] += 0.13
-        self.assertEqual(watch.observe("grading", {"checks": 1}), "inactivity")
-        with self.assertRaises(ValueError):
-            watch.observe("uncalibrated")
+        self.assertEqual(watch.observe("grading", {"stream_bytes": 99, "heartbeat": 1000}), "inactivity")
+        self.assertEqual(watch.observe("other", {"stream_bytes": 99, "checks": 1}), "inactivity")
 
     def test_watchdog_noop_and_alternating_failing_cycles(self):
-        watch = Watchdog({"running": [1]}, 2, 1000, loop_limit=3)
+        watch = Watchdog(1000, loop_limit=3)
         for index in range(6):
             reason = watch.observe("running", {"decode_tokens": index, "completed_tools": index},
                                    {"signature": "AB"[index % 2], "changed": False, "ok": False})
@@ -130,19 +125,13 @@ class RunnerTests(unittest.TestCase):
         self.assertIsNone(watch.observe("running", {}, {"signature": "A", "changed": False, "ok": True}))
         self.assertEqual(watch.observe("running", {"generated_tokens": 1000}), "generation_ceiling")
 
-    def measured_watchdog(self, ceiling=100000):
-        # Actual local synthetic counter-observation intervals, NOT model calibration.
-        samples = []
-        for _ in range(3):
-            started = time.monotonic()
-            time.sleep(0.01)
-            samples.append(time.monotonic() - started)
-        return Watchdog({"running": samples}, 8, ceiling, loop_limit=4)
+    def short_watchdog(self, ceiling=100000):
+        return Watchdog(ceiling, window=0.3)
 
     def run_actor(self, script, progress, health=True, ceiling=100000, watch=None):
         c = self.one()
         if watch is None:
-            watch = self.measured_watchdog(ceiling)
+            watch = self.short_watchdog(ceiling)
         result = monitor_process([sys.executable, "-c", script], self.root,
                                  self.root / "actor.log", self.runner, c["attempt_id"],
                                  watch, progress, lambda route: health,
@@ -182,100 +171,45 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(result["outcome"], "pending_review")
         self.assertTrue(c["provisional"]["censored"])
 
-    def test_actual_normally_progressing_actor_exceeds_inactivity_window(self):
+    def test_actual_stream_bytes_exceed_inactivity_window(self):
         counter = [0]
         def progress():
             counter[0] += 1
-            return {"phase": "running", "counters": {"decode_tokens": counter[0]}}
-        watch = self.measured_watchdog()
-        script = f"import time; time.sleep({3 * watch.windows['running']!r})"
-        result, c = self.run_actor(script, progress, watch=watch)
-        self.assertEqual(result, {"outcome": "pass", "reason": "normal_exit", "returncode": 0})
-        self.assertEqual(c["state"], "running")  # Adapter must collect/grade next.
-        self.assertGreater(counter[0], 1)
-        events = self.journal.read()
-        window = next(e["data"]["windows"]["running"] for e in events
-                      if e["kind"] == "watchdog_calibration")
-        observations = [e["time"] for e in events if e["kind"] == "progress"]
-        self.assertGreater(observations[-1] - observations[0], window)
+            return {'phase': 'decode', 'counters': {'stream_bytes': counter[0]}}
+        result, _ = self.run_actor('import time; time.sleep(1)', progress)
+        self.assertEqual(result['reason'], 'normal_exit')
 
-    def tool_sampling_floor_actor(self, duration):
-        baselines = []
-        tool_input = self.root / 'tool-input.txt'
-        tool_input.write_text('synthetic tool input')
-        for delay in (0.001, 0.003, 0.005):
-            started = time.monotonic()
-            while time.monotonic() - started < delay:
-                tool_input.read_bytes()
-            baselines.append(time.monotonic() - started)
-        interval = 0.1
-        self.assertLess(4 * max(baselines), interval)
-        cell = self.one()
-        watch = Watchdog({"tool": baselines, "decode": [1]}, 4, None)
-        observed = []
-        def progress():
-            observed.append(time.monotonic())
-            return {"phase": "tool", "counters": {
-                "completed_tools": min(len(observed), 2)}}
-        result = monitor_process(
-            [sys.executable, "-c", f"import time; time.sleep({duration})"],
-            self.root, self.root / "tool.log", self.runner, cell["attempt_id"],
-            watch, progress, lambda route: True, poll=interval)
-        self.assertGreater(observed[-1] - observed[0], interval)
-        self.assertEqual(watch.windows['tool'], 3 * interval)
-        self.assertEqual(watch.windows['decode'], 4)
-        calibration = next(e['data']['windows'] for e in self.journal.read()
-                           if e['kind'] == 'watchdog_calibration')
-        self.assertEqual(calibration, watch.windows)
-        return result, cell, watch, observed
-
-    def test_tool_sampling_floor_allows_slow_tool(self):
-        result, cell, _, _ = self.tool_sampling_floor_actor(0.24)
-        self.assertEqual(result, {"outcome": "pass", "reason": "normal_exit", "returncode": 0})
-        self.assertEqual(self.runner.state()['attempts'][cell['attempt_id']]['state'], 'running')
-        self.runner.outcome(cell['attempt_id'], 'pass')
-
-    def test_tool_sampling_floor_detects_no_progress(self):
-        result, cell, watch, observed = self.tool_sampling_floor_actor(2)
-        self.assertEqual(result['outcome'], 'pending_review')
-        self.assertGreater(observed[-1] - observed[1], watch.windows['tool'])
-        outcome = self.runner.state()['attempts'][cell['attempt_id']]
-        self.assertEqual(outcome['provisional']['reason'], 'inactivity')
-
-    def test_tool_frozen_counters_with_cpu_progress_exceeds_floor(self):
-        cell = self.one()
-        watch = Watchdog({'tool': [0.001]}, 4, None)
-        burn = ('import time; end = time.monotonic() + 1.2\n'
+    def test_child_cpu_twenty_seconds_without_stream_or_log_is_live(self):
+        burn = ('import time; end = time.monotonic() + 20\n'
                 'while time.monotonic() < end: pass')
-        script = (f'import subprocess,sys; '
+        script = ('import subprocess,sys; '
                   f'subprocess.run([sys.executable, "-c", {burn!r}], check=True)')
-        result = monitor_process(
-            [sys.executable, '-c', script], self.root, self.root / 'cpu.log',
-            self.runner, cell['attempt_id'], watch,
-            lambda: {'phase': 'tool', 'counters': {'completed_tools': 0}},
-            lambda route: True, poll=0.1)
-        self.assertEqual(result, {"outcome": "pass", "reason": "normal_exit", "returncode": 0})
-        self.assertEqual(watch.windows['tool'], 3 * 0.1)
+        result, _ = self.run_actor(script, lambda: {'phase': 'tool', 'counters': {}},
+                                   watch=Watchdog(None, window=0.5))
+        self.assertEqual(result, {'outcome': 'pass', 'reason': 'normal_exit', 'returncode': 0})
+        self.assertEqual((self.root / 'actor.log').stat().st_size, 0)
         observations = [e['time'] for e in self.journal.read() if e['kind'] == 'progress']
-        self.assertGreater(observations[-1] - observations[0], watch.windows['tool'])
-        self.assertEqual((self.root / 'cpu.log').stat().st_size, 0)
-        self.assertEqual(self.runner.state()['attempts'][cell['attempt_id']]['state'], 'running')
+        self.assertGreaterEqual(observations[-1] - observations[0], 20)
 
-    def test_tool_frozen_counters_without_cpu_or_output_is_inactive(self):
+    def test_sigstopped_worker_stalls_within_window_plus_poll(self):
+        watch, poll = Watchdog(None, window=0.4), 0.1
         cell = self.one()
-        watch = Watchdog({'tool': [0.001]}, 4, None)
         result = monitor_process(
-            [sys.executable, '-c', 'import time; time.sleep(2)'],
-            self.root, self.root / 'sleep.log', self.runner, cell['attempt_id'], watch,
-            lambda: {'phase': 'tool', 'counters': {'completed_tools': 0}},
-            lambda route: True, poll=0.1)
-        self.assertEqual(result['outcome'], 'pending_review')
-        self.assertEqual(watch.windows['tool'], 3 * 0.1)
-        observations = [e['time'] for e in self.journal.read() if e['kind'] == 'progress']
-        self.assertGreater(observations[-1] - observations[0], watch.windows['tool'])
-        self.assertEqual((self.root / 'sleep.log').stat().st_size, 0)
-        outcome = self.runner.state()['attempts'][cell['attempt_id']]
-        self.assertEqual(outcome['provisional']['reason'], 'inactivity')
+            [sys.executable, '-c', 'import os,signal; os.kill(os.getpid(),signal.SIGSTOP)'],
+            self.root, self.root / 'stopped.log', self.runner, cell['attempt_id'], watch,
+            lambda: {'phase': 'tool', 'counters': {}}, lambda route: True, poll=poll)
+        self.assertEqual(result['reason'], 'inactivity')
+        stopped = next(e['data'] for e in self.journal.read() if e['kind'] == 'watchdog_stop')
+        self.assertGreaterEqual(stopped['idle_seconds'], watch.window)
+        self.assertLessEqual(stopped['idle_seconds'], watch.window + poll)
+
+    def test_workspace_mtime_is_liveness(self):
+        workspace = self.root / 'workspaces'
+        workspace.mkdir()
+        script = (f'import pathlib,time; p=pathlib.Path({str(workspace / "file")!r}); '
+                  'exec("for i in range(10):\\n p.touch(); time.sleep(0.1)")')
+        result, _ = self.run_actor(script, lambda: {'phase': 'tool', 'counters': {}})
+        self.assertEqual(result['reason'], 'normal_exit')
 
     def test_notifier_retries_confirmation_and_restart(self):
         sink = LocalSink(self.root / "sink.jsonl")

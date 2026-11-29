@@ -14,38 +14,6 @@ from comparison.tuning import (ARTIFACTS, ELIGIBLE, REPO, candidates,
                                checked_manifest, dump, external, fingerprint, prepare_trial)
 
 
-def measured_baselines(events):
-    """Conservative observed request spans, TTFT, token gaps, and tool spans."""
-    samples = {phase: [] for phase in ('request', 'prefill', 'decode', 'tool')}
-    requests, streams, tools = {}, {}, {}
-    def add(phase, elapsed):
-        if elapsed > 0:
-            samples[phase].append(elapsed)
-    for event in events:
-        kind, now = event['kind'], event['monotonic']
-        index = event.get('index')
-        if kind == 'request':
-            requests[index] = now
-            streams[index] = []
-        elif kind == 'stream':
-            choices = event.get('chunk', {}).get('choices', [])
-            if any(any(c.get('delta', {}).get(k) for k in
-                       ('content', 'reasoning_content', 'reasoning', 'tool_calls')) for c in choices):
-                streams.setdefault(index, []).append(now)
-        elif kind == 'completion' and event.get('complete') and index in requests:
-            add('request', now - requests[index])
-            ticks = streams.get(index, [])
-            if ticks:
-                add('prefill', ticks[0] - requests[index])
-                for a, b in zip(ticks, ticks[1:]):
-                    add('decode', b - a)
-        elif kind == 'tool_start':
-            tools[event['name']] = now
-        elif kind == 'tool_end' and event['name'] in tools:
-            add('tool', now - tools.pop(event['name']))
-    return samples
-
-
 def source(path):
     path = Path(path)
     sidecar = Path(str(path) + '.source.json')
@@ -144,9 +112,7 @@ def route(metadata, events, telemetry_source, runtime_options, fit_bytes):
         wire.update(wire.pop('extra_body', {}))
         probes[fingerprint(setup)] = wire
     return {'hard_limit': None, 'options': options, 'sources': sources,
-            'setup_count': len(selected), 'probe_overrides': probes,
-            'baselines': measured_baselines(events), 'baseline_source': telemetry_source,
-            'baseline_method': 'request span; TTFT; meaningful stream gaps; matched tool spans'}
+            'setup_count': len(selected), 'probe_overrides': probes}
 
 
 def read_metadata(directory):

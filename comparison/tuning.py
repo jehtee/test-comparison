@@ -1,7 +1,7 @@
 """Disjoint step-4 tuning controller. No inference occurs on import or selftest.
 
 The entry gate is final. A manifest supplies the six admitted routes, explicit
-constructor options, direct-probe mappings, and measured inactivity baselines.
+constructor options and direct-probe mappings.
 Unsupported dimensions remain unchanged and are disclosed. A null hard_limit
 preserves the installed runtime default for each cell's first completed trial;
 subsequent generation ceilings are four times that subject's completed usage.
@@ -400,11 +400,6 @@ def checked_manifest(path, runtime_options):
             probe = route['probe_overrides'].get(fingerprint(setup))
             if not isinstance(probe, dict) or set(probe) & {'model', 'messages', 'stream', 'stream_options', 'tools', 'max_tokens'}:
                 raise TestFault('missing or invalid route-discovered direct-probe mapping')
-        # Baselines must be measurements, never arbitrary watchdog deadlines.
-        for phase in ('request', 'prefill', 'decode', 'tool'):
-            samples = route.get('baselines', {}).get(phase, [])
-            if not samples or any(type(n) not in (float, int) or n <= 0 or not math.isfinite(n) for n in samples):
-                raise TestFault('measured route watchdog baseline missing: ' + model + ': ' + phase)
     return manifest
 
 
@@ -470,6 +465,53 @@ class Tuning:
                                 running=False, setup=None, note='queued')
                          for m in ELIGIBLE}
         self.current = None
+        self.carried = {}
+        self.reruns = set()
+
+    @staticmethod
+    def trial_key(row):
+        return row['model'], row['candidate'], row['cell'], row['holdout']
+
+    def carry(self, source):
+        """Reuse only completed results under the identical discovered manifest."""
+        source = external(source)
+        if json.loads((source / 'manifest.json').read_text()) != self.manifest:
+            raise TestFault('carry requires the same manifest')
+        rows = json.loads((source / 'trials.json').read_text())
+        for old in rows:
+            key = self.trial_key(old)
+            record = self.progress[old['model']]
+            if old.get('reason') == 'inactivity' or not (
+                    old['outcome'] == 'pass' or old['outcome'] == 'model_failure' and
+                    old.get('reason') in ('normal_exit', 'length')):
+                self.reruns.add(key)
+                record['rerun'] = record.get('rerun', 0) + 1
+                continue
+            setup = candidates(self.manifest['routes'][old['model']]['options'])[old['candidate']]
+            config = json.loads((Path(old['evidence']) / 'config.json').read_text())
+            if config['model'] != old['model'] or config['tuning_setup'] != setup:
+                raise TestFault('carried evidence does not match the selected setup')
+            row = dict(old, carried_from=str(source))
+            attempt = self.begin(Path(row['evidence']), row['model'], row['cell'], setup,
+                                 row['candidate'], row['holdout'])
+            for phase in ('ready', 'running', 'grading'):
+                self.runner.transition(attempt, phase)
+            self.runner.outcome(attempt, row['outcome'], reason=row.get('reason'),
+                                evidence=row['evidence'], carried_from=str(source))
+            self.current = None
+            self.carried[key] = row
+            self.trials.append(row)
+            if row.get('pending_review'):
+                record.setdefault('pending_review', []).append(row)
+            record['done'] += 1
+            record['carried'] = record.get('carried', 0) + 1
+        for record in self.progress.values():
+            record.setdefault('carried', 0)
+            record.setdefault('rerun', 0)
+            record['rerun_done'] = 0
+        dump(self.root / 'trials.json', self.trials)
+        dump(self.root / 'carry.json', {'source': str(source), 'carried': len(self.carried),
+                                       'rerun': len(self.reruns)})
 
     def notice(self, kind, message, **details):
         if self.notifier is None:
@@ -504,22 +546,10 @@ class Tuning:
         from comparison.gates import Progress, telemetry
         cap_path = root / 'config.json'
         cap = json.loads(cap_path.read_text()).get('generation_ceiling', route['hard_limit'])
-        watchdog = Watchdog(route['baselines'], 4, cap)
+        watchdog = Watchdog(cap)
         agent_progress = Progress(root)
         def progress():
             sample = agent_progress()
-            if '--probe-worker' in command:
-                count = 0
-                for file in sorted(root.glob('probe-*/response.sse')):
-                    for line in file.read_text(errors='replace').splitlines():
-                        if line.startswith('data:') and line[5:].strip() != '[DONE]':
-                            try:
-                                obj = json.loads(line[5:])
-                            except ValueError:
-                                continue
-                            count += sum(bool(c.get('delta', {}).get('content') or c.get('delta', {}).get('reasoning_content')) for c in obj.get('choices', []))
-                sample['counters']['request_steps'] = count
-                sample['phase'] = 'decode' if count else 'request'
             # Chunks are progress only, never generated-token estimates.
             sample['counters'].pop('generated_chunks', None)
             return sample
@@ -567,6 +597,12 @@ class Tuning:
         return statistics.median(rates)
 
     def trial(self, model, index, cell, setup, route, completed, holdout=False):
+        key = (model, index, cell, holdout)
+        if key in self.carried:
+            row = self.carried[key]
+            if row.get('aggregate_tokens') is not None:
+                completed[cell].append(row['aggregate_tokens'])
+            return row
         name = ('holdout' if holdout else 'search') + '-' + str(index) + '-' + cell
         root = self.root / ('subject-' + str(ELIGIBLE.index(model))) / name
         fixture = prepare_trial(root, model, cell, setup, holdout)
@@ -618,10 +654,12 @@ class Tuning:
         if pending:
             self.progress[model].setdefault('pending_review', []).append(row)
         self.progress[model]['done'] += 1
+        if key in self.reruns:
+            self.progress[model]['rerun_done'] += 1
         self.progress[model]['note'] = f'{name}: {outcome}'
         self.current = None
         self.notice('progress', 'Provisional tuning classification', **row)
-        if outcome == 'test_fault':
+        if outcome == 'test_fault' and not holdout:
             raise TestFault('worker stopped; review classification evidence: ' + str(row))
         if tokens is not None:
             completed[cell].append(tokens)
@@ -659,14 +697,17 @@ class Tuning:
             for cell in CELLS:
                 row = self.trial(model, winner, cell, setups[winner], route, completed, True)
                 held.append(row)
-                if row['outcome'] != 'pass' and not row['pending_review']:
-                    raise TestFault('unseen holdout failed; no freeze or pilot, sponsor review required')
+            inconclusive = any(row['outcome'] != 'pass' for row in held)
+            status = 'inconclusive' if inconclusive else 'frozen'
             self.frozen[model] = {'setup': setups[winner], 'candidate': winner,
+                                  'status': status,
                                   'holdouts': [row['evidence'] for row in held],
                                   'review': 'provisional; no sponsor adjudication supplied'}
             dump(self.root / 'frozen.json', self.frozen)
-            self.progress[model].update(running=False, setup=setups[winner], note='frozen; sponsor review pending')
-            self.notice('progress', 'Setup frozen after all four unseen holdouts pass', model=model, candidate=winner)
+            note = (status + '; selected setup kept; failed holdout; sponsor review pending'
+                    if inconclusive else 'frozen; sponsor review pending')
+            self.progress[model].update(running=False, setup=setups[winner], note=note)
+            self.notice('progress', note, model=model, candidate=winner)
 
     def interrupted(self, reason):
         if self.current:
@@ -736,6 +777,7 @@ def commit_status(text):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--manifest', type=Path)
+    parser.add_argument('--carry-from', type=Path, help='reuse completed trials from an identical manifest')
     parser.add_argument('--artifacts', type=Path)
     parser.add_argument('--validate-only', action='store_true', help='synthetic references/mutants only; no subjects')
     parser.add_argument('--commit-results', action='store_true')
@@ -772,6 +814,8 @@ def main():
         dump(root / 'runtime-options.json', options)
         tuning = Tuning(root, checked_manifest(args.manifest, options))
         dump(root / 'manifest.json', tuning.manifest)
+        if args.carry_from:
+            tuning.carry(args.carry_from)
         from comparison.workboard import ArtifactBoardChannel
         tuning.notifier = Notifier(tuning.journal, ArtifactBoardChannel(
             ARTIFACTS / 'board', 'http://sherlock.local:18080/'))

@@ -29,10 +29,10 @@ class TuningIntegrationTests(unittest.TestCase):
                 root = Path(folder)
                 model, cell = ELIGIBLE[0], 'planning-small'
                 tuning = Tuning(root, {})  # Fresh journal/runner for every terminal path.
-                route = {'hard_limit': None, 'baselines': {'request': [1]}}
+                route = {'hard_limit': None}
                 completed, observed, started = {cell: []}, [], []
-                def watchdog(baselines, margin, cap):
-                    watch = Watchdog(baselines, margin, cap)
+                def watchdog(cap):
+                    watch = Watchdog(cap)
                     stack.enter_context(patch.object(watch, 'observe', return_value=trigger))
                     return watch
                 def worker(command, cwd, logfile, runner, attempt, watch, progress, health, **kwargs):
@@ -94,11 +94,73 @@ class TuningIntegrationTests(unittest.TestCase):
                     rows = [dict(tuning.trials[0], cell=c, tokens_per_second=20) for c in CELLS]
                     self.assertEqual(select_candidate(rows, 1), 0)
 
+    def test_failed_holdout_keeps_setup_and_continues_other_models(self):
+        from comparison.tuning import CELLS
+        with tempfile.TemporaryDirectory() as folder, ExitStack() as stack:
+            root = Path(folder)
+            tuning = Tuning(root, {'routes': {m: {'options': {}} for m in ELIGIBLE}})
+            stack.enter_context(patch('comparison.tuning.validate_corpus'))
+            stack.enter_context(patch('comparison.tuning.candidates', return_value=[{}]))
+            stack.enter_context(patch('comparison.gates.controller'))
+            stack.enter_context(patch('comparison.gates.telemetry', side_effect=lambda p, n, m:
+                {'engine': 'ollama' if m in ('inkling-2-mini', 'qwen3.8-flash-next:125b-mlx') else 'mlx'}))
+            stack.enter_context(patch.object(tuning, 'notice'))
+            stack.enter_context(patch.object(tuning, 'speed', return_value=20))
+            seen = []
+            def trial(model, index, cell, setup, route, completed, holdout=False):
+                seen.append((model, cell, holdout))
+                return dict(candidate=index, cell=cell, holdout=holdout,
+                            outcome='model_failure' if holdout and model == ELIGIBLE[0] else 'pass',
+                            pending_review=False, evidence=str(root))
+            stack.enter_context(patch.object(tuning, 'trial', side_effect=trial))
+            tuning.run()
+            self.assertEqual(len(seen), len(ELIGIBLE) * len(CELLS) * 2)
+            self.assertEqual(tuning.frozen[ELIGIBLE[0]]['status'], 'inconclusive')
+            self.assertEqual(tuning.frozen[ELIGIBLE[0]]['setup'], {})
+            self.assertIn('inconclusive', tuning.progress[ELIGIBLE[0]]['note'])
+            self.assertEqual(tuning.frozen[ELIGIBLE[-1]]['status'], 'frozen')
+            with patch('comparison.site_state.update_site') as update:
+                tuning.site()
+            self.assertIn('inconclusive', update.call_args.kwargs['tuning'][ELIGIBLE[0]]['note'])
+
+    def test_carry_reuses_completed_results_and_reruns_inactivity(self):
+        from comparison.tuning import dump
+        with tempfile.TemporaryDirectory() as folder, ExitStack() as stack:
+            root = Path(folder)
+            source, dest = root / 'old', root / 'new'
+            source.mkdir()
+            dest.mkdir()
+            manifest = {'routes': {m: {'options': {}} for m in ELIGIBLE}}
+            dump(source / 'manifest.json', manifest)
+            model = ELIGIBLE[0]
+            rows = []
+            for i, (outcome, reason) in enumerate((('pass', 'normal_exit'),
+                    ('model_failure', 'normal_exit'), ('model_failure', 'length'),
+                    ('model_failure', 'inactivity'))):
+                evidence = source / str(i)
+                evidence.mkdir()
+                dump(evidence / 'config.json', {'model': model, 'tuning_setup': {}})
+                rows.append(dict(model=model, candidate=i, cell='planning-small', holdout=False,
+                                 outcome=outcome, reason=reason, evidence=str(evidence),
+                                 attempt=str(evidence) + ':1', aggregate_tokens=5))
+            dump(source / 'trials.json', rows)
+            stack.enter_context(patch('comparison.tuning.external', side_effect=lambda p: p))
+            stack.enter_context(patch('comparison.tuning.candidates', return_value=[{}] * 4))
+            tuning = Tuning(dest, manifest)
+            tuning.carry(source)
+            self.assertEqual(len(tuning.carried), 3)
+            self.assertEqual(tuning.reruns, {(model, 3, 'planning-small', False)})
+            self.assertEqual(tuning.progress[model]['carried'], 3)
+            self.assertEqual(tuning.progress[model]['rerun'], 1)
+            completed = {'planning-small': []}
+            self.assertEqual(tuning.trial(model, 0, 'planning-small', {}, {}, completed)['outcome'], 'pass')
+            self.assertEqual(completed['planning-small'], [5])
+
     def test_default_bootstrap_then_own_fourfold(self):
-        watchdog = Watchdog({'decode': [10]}, 4, None, clock=lambda: 0)
+        watchdog = Watchdog(None, clock=lambda: 0)
         self.assertIsNone(watchdog.observe('decode', {'generated_tokens': 1000000}))
         self.assertEqual(allowance([70, 90], None)['tokens'], 360)
-        capped = Watchdog({'decode': [10]}, 4, 360, clock=lambda: 0)
+        capped = Watchdog(360, clock=lambda: 0)
         self.assertEqual(capped.observe('decode', {'generated_tokens': 360}),
                          'generation_ceiling')
 

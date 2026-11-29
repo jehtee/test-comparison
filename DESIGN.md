@@ -266,11 +266,13 @@ queued job. Infrastructure faults pause only the affected route, continue
 unaffected jobs, and emit an alert. Unresolved faults leave a visibly incomplete
 round, not an invented ranking.
 
-Track load/request transitions, prefill/decode counters, completed tools, changed
-artifacts and checks. Calibrate inactivity windows per route/phase from measured
-baselines with published safety margins; heartbeats alone never reset them.
-Detect stopped counters, hung tools and repeated no-op/failing tool cycles;
-probe route health, cancel the process tree, preserve evidence and continue.
+Stall means no change for one fixed 300 s window in any of: bytes received on
+the engine response stream, worker.log size, CPU time of the Hermes worker and
+its children, or workspace file mtimes. Use the same window across all routes
+and phases; no calibrated windows, safety margins or sampling floors. Phase
+changes and heartbeats alone never reset it. Also detect repeated no-op/failing
+tool cycles; probe route health, cancel the process tree, preserve evidence and
+continue.
 Test with injected hangs/loops. When tokens keep streaming but nothing else
 advances, generation continues only to its generation ceiling; a ceiling hit
 goes to sponsor review under section 8, not automatic failure. No fixed wall

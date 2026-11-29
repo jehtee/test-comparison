@@ -230,29 +230,19 @@ class Runner:
 
 
 class Watchdog:
-    """Route/phase baselines are measured maxima, never response wall limits."""
-    def __init__(self, baselines, margin, generation_ceiling, loop_limit=4, clock=time.monotonic):
-        if margin <= 1 or (generation_ceiling is not None and generation_ceiling <= 0) or loop_limit < 2:
-            raise ValueError("invalid watchdog calibration")
-        if not baselines or any(not samples or any(x <= 0 for x in samples)
-                                for samples in baselines.values()):
-            raise ValueError("positive measured phase inactivity samples required")
-        self.windows = {phase: max(samples) * margin for phase, samples in baselines.items()}
-        self.baselines, self.margin = baselines, margin
+    """One fixed liveness window, independent of route and phase."""
+    def __init__(self, generation_ceiling, loop_limit=4, clock=time.monotonic, window=300):
+        if window <= 0 or (generation_ceiling is not None and generation_ceiling <= 0) or loop_limit < 2:
+            raise ValueError("invalid watchdog policy")
+        self.window = window
         self.ceiling, self.limit, self.clock = generation_ceiling, loop_limit, clock
-        self.phase, self.previous, self.last_tool = None, {}, None
+        self.previous, self.last_tool = {}, None
         self.changed, self.loops, self.history = clock(), 0, []
 
     def observe(self, phase, counters=None, tool=None, worker_progress=False):
-        if phase not in self.windows:
-            raise ValueError("uncalibrated phase: " + phase)
         now, counters = self.clock(), counters or {}
-        if phase != self.phase:
-            self.phase, self.previous, self.changed = phase, {}, now
-            # Decoding between identical failed tools must not erase the loop.
-        # Heartbeats, elapsed clocks and token estimates are deliberately ignored.
-        keys = ("load_steps", "request_steps", "prefill_tokens", "decode_tokens",
-                "completed_tools", "artifact_changes", "checks")
+        # Phase changes, heartbeats and token estimates are not liveness.
+        keys = ("stream_bytes",)
         advanced = any(counters.get(k, 0) != self.previous.get(k, 0) for k in keys)
         if advanced or worker_progress:
             self.changed = now
@@ -277,7 +267,7 @@ class Watchdog:
             return "generation_ceiling"
         if self.loops >= self.limit:
             return "repeated_noop"
-        if now - self.changed > self.windows[phase]:
+        if now - self.changed >= self.window:
             return "inactivity"
         return None
 
@@ -323,11 +313,19 @@ def monitor_process(command, cwd, logfile, runner, attempt_id, watchdog, progres
     Never wrap trusted Hermes in sandbox_command. Adapter owns launch allowlist.
     """
     attempt = runner.state()["attempts"][attempt_id]
-    watchdog.windows = {phase: max(window, 3 * poll)
-                        for phase, window in watchdog.windows.items()}
-    runner.journal.append("watchdog_calibration", attempt_id=attempt_id,
-                          baselines=watchdog.baselines, margin=watchdog.margin,
-                          windows=watchdog.windows, generation_ceiling=watchdog.ceiling)
+    runner.journal.append("watchdog_policy", attempt_id=attempt_id,
+                          window=watchdog.window, generation_ceiling=watchdog.ceiling)
+    workspace = Path(logfile).parent / 'workspaces'
+    def mtimes():
+        result = {}
+        for path in workspace.rglob('*'):
+            try:
+                if path.is_file():
+                    result[str(path)] = path.stat().st_mtime_ns
+            except FileNotFoundError:
+                pass  # Tools may atomically replace/delete files during a poll.
+        return result
+    previous_mtimes = mtimes()
     with open(logfile, "ab", buffering=0) as output:
         process = subprocess.Popen(command, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
                                    stdout=output, stderr=subprocess.STDOUT,
@@ -337,6 +335,7 @@ def monitor_process(command, cwd, logfile, runner, attempt_id, watchdog, progres
         previous_cpu, previous_size = 0.0, os.fstat(output.fileno()).st_size
         try:
             while process.poll() is None:
+                poll_started = time.monotonic()
                 sample = progress()
                 listing = subprocess.run(["/bin/ps", "-axo", "pid=,ppid=,time="],
                                          capture_output=True, text=True, check=True).stdout
@@ -356,11 +355,14 @@ def monitor_process(command, cwd, logfile, runner, attempt_id, watchdog, progres
                     pids = expanded
                 cpu = sum(processes[pid][1] for pid in pids if pid in processes)
                 size = os.fstat(output.fileno()).st_size
+                current_mtimes = mtimes()
                 reason = watchdog.observe(**sample, worker_progress=(
-                    cpu > previous_cpu or size > previous_size))
-                previous_cpu, previous_size = cpu, size
+                    cpu != previous_cpu or size != previous_size or current_mtimes != previous_mtimes))
+                previous_cpu, previous_size, previous_mtimes = cpu, size, current_mtimes
                 runner.journal.append("progress", attempt_id=attempt_id, **sample)
                 if reason:
+                    runner.journal.append('watchdog_stop', attempt_id=attempt_id, reason=reason,
+                                          idle_seconds=watchdog.clock() - watchdog.changed)
                     cancel_tree(process)
                     try:
                         healthy = route_health(attempt["route"])
@@ -379,7 +381,8 @@ def monitor_process(command, cwd, logfile, runner, attempt_id, watchdog, progres
                     if notifier:
                         notifier.send("fault/stall", attempt_id=attempt_id, reason=reason)
                     return {"outcome": outcome, "reason": reason, "returncode": process.returncode}
-                time.sleep(poll)
+                time.sleep(max(0, min(poll - (time.monotonic() - poll_started),
+                                      watchdog.window - (watchdog.clock() - watchdog.changed))))
             # Also clean surviving children on normal actor exit.
             cancel_tree(process, grace=0)
             return {"outcome": "pass" if process.returncode == 0 else "test_fault",

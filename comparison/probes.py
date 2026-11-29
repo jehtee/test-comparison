@@ -75,11 +75,27 @@ def collect_sse(response, root, clock=time.monotonic):
             last = stamp
             chunks += 1
 
+    def received_lines():
+        pending = b''
+        with (root / 'response-stream.bin').open('wb', buffering=0) as received:
+            while True:
+                data = response.read1(65536)
+                if not data:
+                    if pending:
+                        yield pending
+                    return
+                received.write(data)  # Liveness includes partial SSE frames.
+                pending += data
+                while b'\n' in pending:
+                    line, pending = pending.split(b'\n', 1)
+                    yield line + b'\n'
+
+    lines = iter(received_lines())
     with (root / "response.sse").open("wb") as raw, (root / "timing.jsonl").open("w") as timing:
         offset = 0
         try:
             while True:
-                line = response.readline()
+                line = next(lines, b'')
                 stamp = clock()
                 if not math.isfinite(stamp):
                     raise ValueError("nonfinite clock")

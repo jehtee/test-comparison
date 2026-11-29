@@ -83,10 +83,10 @@ class GateContracts(unittest.TestCase):
             self.assertIn('no pre-parser', report['attribution'])
 
     def test_chunk_ceiling_and_cross_phase_tool_loops(self):
-        watchdog = Watchdog({'decode': [1], 'tool': [1]}, 2, 8, loop_limit=3)
+        watchdog = Watchdog(8, loop_limit=3)
         self.assertEqual(watchdog.observe('decode', {'generated_chunks': 8}),
                          'generation_ceiling')
-        watchdog = Watchdog({'decode': [1], 'tool': [1]}, 2, 8192, loop_limit=3)
+        watchdog = Watchdog(8192, loop_limit=3)
         reason = None
         for _ in range(3):
             watchdog.observe('decode', {'request_steps': 1})

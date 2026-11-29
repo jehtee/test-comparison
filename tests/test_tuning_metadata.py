@@ -9,7 +9,7 @@ from unittest.mock import patch
 from comparison.isolation import TestFault
 from comparison.page import _tuning_cell
 from comparison.tuning import ELIGIBLE, Tuning, checked_manifest, classify_worker, dump, planning_fixture
-from comparison.tuning_metadata import measured_baselines, route
+from comparison.tuning_metadata import route
 
 FIXTURES = Path(__file__).parent / 'fixtures/tuning'
 
@@ -36,16 +36,10 @@ class MetadataDiscoveryTests(unittest.TestCase):
                    'config_parameters': ['context_length'],
                    'subagents': {'supported': False, 'reason': 'registered broker excludes delegation'}}
         events = telemetry['events']
-        measured = measured_baselines(events)
-        self.assertTrue(all(measured.values()))
-        start = next(e['monotonic'] for e in events if e['kind'] == 'request')
-        end = next(e['monotonic'] for e in events if e['kind'] == 'completion')
-        self.assertEqual(measured['request'], [end - start])
         discovered = route(metadata, events, telemetry['source'], options, 1000)
         self.assertEqual(discovered['setup_count'], 6)
         self.assertEqual(discovered['options']['context'][-1], {'context_length': 1048576})
         self.assertEqual(discovered['options']['sampling'][1]['request_overrides']['temperature'], 1.0)
-        self.assertEqual(discovered['baselines'], measured)
         # A metadata fixture lacking selectable thinking/sampling must use only
         # defaults, not invented values; two published contexts remain legal.
         unsupported = copy.deepcopy(metadata)
@@ -67,13 +61,11 @@ class MetadataDiscoveryTests(unittest.TestCase):
                                     for r in controller.progress.values()))
                 self.assertIn('2 setups', _tuning_cell(controller.progress[ELIGIBLE[0]], False))
                 self.assertTrue(all(r['setup_count'] == 2 for r in checked['routes'].values()))
-                for change in ('missing-source', 'missing-phase', 'generation-axis'):
+                for change in ('missing-source', 'generation-axis'):
                     broken = copy.deepcopy(manifest)
                     subject = broken['routes'][ELIGIBLE[0]]
                     if change == 'missing-source':
                         subject['sources']['context'][0]['source'] = None
-                    elif change == 'missing-phase':
-                        subject['baselines']['decode'] = []
                     else:
                         subject['options']['session'] = [{'max_tokens': 100}]
                         subject['sources']['session'][0]['value'] = {'max_tokens': 100}

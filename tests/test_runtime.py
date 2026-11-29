@@ -92,6 +92,26 @@ class RuntimeTests(unittest.TestCase):
             events = [json.loads(line) for line in (Path(root) / 'events.jsonl').read_text().splitlines()]
             self.assertEqual(events[0]['request'], {'stream': True, 'model': 'synthetic'})
 
+    def test_raw_stream_bytes_include_partial_frames_and_keepalives(self):
+        with tempfile.TemporaryDirectory(dir=Path.home() / '.hermes/cache/scratch') as folder:
+            root = Path(folder)
+            raw = [b': keepalive\n\n', b'da', b'ta: partial']
+            wire = SimpleNamespace(iter_raw=lambda chunk_size=None: iter(raw))
+            class Response:
+                response = wire
+                def __iter__(self):
+                    for _ in self.response.iter_raw():
+                        pass
+                    return iter(buffered_chunks())
+            class Completions:
+                def create(self, **kwargs):
+                    return Response()
+            with patch.dict('sys.modules', {'openai.resources.chat.completions': SimpleNamespace(Completions=Completions)}):
+                recorder = Recorder(root)
+                recorder.instrument()
+                list(Completions().create(stream=True))
+            self.assertEqual((root / 'response-stream.bin').read_bytes(), b''.join(raw))
+
     def test_public_tests_import_workspace_module_under_isolation(self):
         with tempfile.TemporaryDirectory(dir=Path.home() / '.hermes/cache/scratch') as root:
             root = Path(root)
