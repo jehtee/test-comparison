@@ -61,6 +61,13 @@ def _when(iso):
         return ""
 
 
+def _stamp(iso):
+    try:
+        return dt.datetime.fromisoformat(iso).timestamp()
+    except (TypeError, ValueError):
+        return 0.0
+
+
 def gate_cells(state):
     record = _load(REPO / "results/initial-gate-20261128.json")
     verdicts = _load(REPO / "results/gate-verdicts.json")
@@ -105,8 +112,8 @@ def _tuning_cell(t, out):
     if out:
         return "<td class=skip></td>"
     if not t:
-        return "<td class=na><b>not run</b><div class=note>6 setups × 4 cells</div></td>"
-    done, total = t.get("done", 0), t.get("total", 24)
+        return "<td class=na><b>not run</b><div class=note>6 setups × 4 cells + 4 holdouts</div></td>"
+    done, total = t.get("done", 0), t.get("total", 28)
     if t.get("setup"):
         return f"<td class=ok><b>setup chosen</b><div class=note>{_e(t['setup'])}</div></td>"
     css = "run" if t.get("running") else "na"
@@ -130,7 +137,7 @@ def render():
     steps = step_status(state, ops)
 
     done = [(n, s) for n, s in steps.items() if s.get("status") == "done"]
-    last = max(done, key=lambda d: d[1].get("when", "")) if done else None
+    last = max(done, key=lambda d: _stamp(d[1].get("when"))) if done else None
     now = ops.get("now") or "nothing is running"
     nxt = ops.get("next") or next((n for n in STEPS if steps[n].get("status") != "done"), "")
     updated = _when(ops.get("updated", "")) or dt.datetime.now().strftime("%a %d %b %H:%M")
