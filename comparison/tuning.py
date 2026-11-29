@@ -536,8 +536,6 @@ class Tuning:
                                     watchdog, progress, health, notifier=self.notifier, poll=1)
         progress()
         dump(root / 'monitor-result.json', monitored)
-        if monitored != 0 and (not isinstance(monitored, dict) or monitored.get('outcome') == 'test_fault'):
-            raise TestFault('within-route worker stopped; review monitor evidence: ' + str(monitored))
         return monitored
 
     def speed(self, model, index, setup, route):
@@ -553,7 +551,7 @@ class Tuning:
         dump(root / 'config.json', {'model': model, 'probe_overrides': route['probe_overrides'][fingerprint(setup)]})
         self.notice('activity', 'Measuring discovered candidate with raw no-tools SSE probes', model=model, candidate=index)
         monitored = self.launch([str(REPO / 'bin/hermes-runtime'), 'comparison.tuning', '--probe-worker', str(root / 'config.json')], root, route, attempt)
-        if monitored != 0:
+        if monitored['outcome'] != 'pass':
             raise TestFault('direct speed measurement interrupted; no valid candidate rate')
         samples = json.loads((root / 'probe-samples.json').read_text())
         rates = [s.get('tokens_per_second') for s in samples]
@@ -595,17 +593,18 @@ class Tuning:
         after = telemetry(root, 'identity-after', model)
         if (before['pid'], before['engine']) != (after['pid'], after['engine']):
             raise TestFault('served identity changed during tuning cell')
-        if monitored == 0:
+        if monitored['outcome'] == 'pass':
             self.runner.transition(attempt, 'grading')
             outcome, tokens, pending = classify_worker(root, fixture, budget['tokens'])
         else:
-            outcome, tokens = 'model_failure', None
-            pending = monitored['reason'] == 'generation_ceiling'
-        row = dict(active, outcome=outcome, aggregate_tokens=tokens, pending_review=pending)
+            outcome, tokens = monitored['outcome'], None
+            pending = outcome == 'pending_review'
+        row = dict(active, outcome=outcome, reason=monitored['reason'],
+                   aggregate_tokens=tokens, pending_review=pending)
         row.pop('identity', None)
         state = self.runner.state()['attempts'][attempt]
         if state['state'] != 'provisional':
-            self.runner.outcome(attempt, outcome, pending_review=pending,
+            self.runner.outcome(attempt, outcome, reason=monitored['reason'], pending_review=pending,
                                 aggregate_tokens=tokens, evidence=str(root), allowance=budget)
         self.trials.append(row)
         dump(root / 'classification.json', row)
@@ -614,8 +613,8 @@ class Tuning:
         self.progress[model]['note'] = f'{name}: {outcome}'
         self.current = None
         self.notice('progress', 'Provisional tuning classification', **row)
-        if pending:
-            raise TestFault('generation/session ceiling hit; pending sponsor review')
+        if outcome == 'test_fault' or pending:
+            raise TestFault('worker stopped; review monitor evidence: ' + str(monitored))
         if tokens is not None:
             completed[cell].append(tokens)
         return row

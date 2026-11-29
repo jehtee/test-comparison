@@ -224,23 +224,23 @@ def run_gate(root, model, journal, notifier):
     if not (root / 'probe-samples.json').exists():
         dump(root / 'probe-samples.json', [])
     after = telemetry(root, 'identity-after', model)
-    if isinstance(monitored, str):
+    if monitored['reason'] not in ('normal_exit', 'worker_exit'):
         gate = {'pending_review': 'pending_review', 'test_fault': 'test_fault',
-                'model_failure': 'out_protocol'}[monitored]
+                'model_failure': 'out_protocol'}[monitored['outcome']]
         probe_samples = json.loads((root / 'probe-samples.json').read_text())
         rates = [s.get('tokens_per_second') for s in probe_samples]
         median = statistics.median(rates) if len(rates) == 3 and all(rates) else None
         report = {'gate': gate, 'tokens_per_second': median, 'samples': probe_samples,
                   'monitor': monitored, 'identity_before': before, 'identity_after': after,
                   'review': 'provisional; requires sponsor adjudication', 'evidence': str(root)}
-    elif monitored == 0:
+    elif monitored['outcome'] == 'pass':
         report = assess(root, batches, before, after)
         runner.transition(attempt, 'grading')
         outcome = {'eligible': 'pass', 'pending_review': 'pending_review',
                    'test_fault': 'test_fault'}.get(report['gate'], 'model_failure')
         runner.outcome(attempt, outcome, evidence=report)
     else:
-        runner.outcome(attempt, 'test_fault', returncode=monitored, logfile=str(root / 'worker.log'))
+        runner.outcome(attempt, **monitored, logfile=str(root / 'worker.log'))
         raise RuntimeError(f'worker exited {monitored}; repair before counting the gate')
     dump(root / 'gate-result.json', report)
     journal.append('model', model=model, **report,

@@ -269,7 +269,8 @@ class GateNotificationContracts(unittest.TestCase):
                 patch('comparison.gates.subprocess.run', return_value=Mock(returncode=0)), \
                 patch('comparison.gates.telemetry', return_value=identity), \
                 patch('comparison.gates.Runner'), \
-                patch('comparison.gates.monitor_process', return_value=0), \
+                patch('comparison.gates.monitor_process', return_value={
+                    'outcome': 'pass', 'reason': 'normal_exit', 'returncode': 0}), \
                 patch('comparison.gates.assess', return_value=report):
             self.assertEqual(run_gate(self.root / 'subject', 'synthetic-subject',
                                       Mock(), notifier), report)
@@ -283,10 +284,12 @@ class GateNotificationContracts(unittest.TestCase):
                 patch('comparison.gates.subprocess.run', return_value=Mock(returncode=0)), \
                 patch('comparison.gates.telemetry', return_value=served), \
                 patch('comparison.gates.Runner'), \
-                patch('comparison.gates.monitor_process', return_value='test_fault'), \
+                patch('comparison.gates.monitor_process', return_value={
+                    'outcome': 'test_fault', 'reason': 'inactivity', 'returncode': -15}), \
                 patch('comparison.gates.assess') as assess:
             report = run_gate(self.root / 'subject', 'synthetic-subject', journal, notifier)
         self.assertEqual(report['gate'], 'test_fault')
-        self.assertEqual(report['monitor'], 'test_fault')
+        self.assertEqual(report['monitor'], {
+            'outcome': 'test_fault', 'reason': 'inactivity', 'returncode': -15})
         self.assertIsNone(journal.append.call_args.kwargs['exclusion'])
         assess.assert_not_called()

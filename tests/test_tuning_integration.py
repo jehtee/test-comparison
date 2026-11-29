@@ -1,17 +1,88 @@
 """Tuning roster, bootstrap budgets and the sponsor page contract."""
+from contextlib import ExitStack
 import json
+import sys
 from pathlib import Path
 import tempfile
 import time
 import unittest
 from unittest.mock import patch
 
-from comparison.runner import SUBJECTS, Watchdog
+from comparison.isolation import TestFault
+from comparison.runner import SUBJECTS, Watchdog, monitor_process
 from comparison.site_state import update_site
-from comparison.tuning import ELIGIBLE, Tuning, allowance
+from comparison.tuning import ELIGIBLE, Tuning, allowance, plan_reference, planning_fixture
 
 
 class TuningIntegrationTests(unittest.TestCase):
+    def test_trial_monitor_terminal_contract(self):
+        cases = (
+            ('normal_exit', None, True, 0, 'pass'),
+            ('inactivity', 'inactivity', True, 0, 'pending_review'),
+            ('repeated_noop', 'repeated_noop', True, 0, 'model_failure'),
+            ('generation_ceiling', 'generation_ceiling', True, 0, 'pending_review'),
+            ('unhealthy_route', 'inactivity', False, 0, 'test_fault'),
+            ('worker_exit', None, True, 7, 'test_fault'),
+        )
+        for name, trigger, healthy, exitcode, outcome in cases:
+            with self.subTest(path=name), tempfile.TemporaryDirectory() as folder, ExitStack() as stack:
+                root = Path(folder)
+                model, cell = ELIGIBLE[0], 'planning-small'
+                tuning = Tuning(root, {})  # Fresh journal/runner for every terminal path.
+                route = {'hard_limit': None, 'baselines': {'request': [1]}}
+                completed, observed, started = {cell: []}, [], []
+                def watchdog(baselines, margin, cap):
+                    watch = Watchdog(baselines, margin, cap)
+                    stack.enter_context(patch.object(watch, 'observe', return_value=trigger))
+                    return watch
+                def worker(command, cwd, logfile, runner, attempt, watch, progress, health, **kwargs):
+                    trial_root = logfile.parent
+                    started.append(attempt)
+                    # A tiny fake worker produces real classifier inputs; no inference.
+                    answer = plan_reference(planning_fixture(cell))
+                    script = (
+                        'import json,pathlib,time; '
+                        f'p=pathlib.Path({str(trial_root)!r}); '
+                        '(p/"collected").mkdir(); '
+                        f'(p/"collected/plan.json").write_text({json.dumps(answer)!r}); '
+                        '(p/"worker-result.json").write_text(json.dumps({"status":"completed",'
+                        '"samples":[{"complete":True,"usage":{"completion_tokens":5}}]})); '
+                        f'time.sleep({2 if trigger else 0.1}); raise SystemExit({exitcode})'
+                    )
+                    result = monitor_process([sys.executable, '-c', script], cwd, logfile,
+                                             runner, attempt, watch, progress, health, poll=0.01)
+                    observed.append(result)
+                    return result
+                identity = {'pid': 123, 'engine': 'mlx'}
+                stack.enter_context(patch('comparison.tuning.Watchdog', side_effect=watchdog))
+                stack.enter_context(patch('comparison.tuning.monitor_process', side_effect=worker))
+                stack.enter_context(patch('comparison.gates.telemetry',
+                                         side_effect=lambda *args: identity if healthy or args[1] != 'stall-health'
+                                         else {'pid': 456, 'engine': 'mlx'}))
+                stack.enter_context(patch.object(tuning, 'notice'))
+                stopped = False
+                try:
+                    for index in range(2):
+                        tuning.trial(model, index, cell, {}, route, completed)
+                except TestFault:
+                    stopped = True
+                proceeds = outcome in ('pass', 'model_failure')
+                self.assertEqual(stopped, not proceeds)
+                self.assertEqual(len(started), 2 if proceeds else 1)
+                self.assertEqual(len(tuning.trials), len(started))
+                for row, result in zip(tuning.trials, observed):
+                    self.assertEqual(set(result), {'outcome', 'reason', 'returncode'})
+                    self.assertEqual(result['outcome'], outcome)
+                    self.assertEqual(result['reason'], trigger or name)
+                    self.assertEqual(row['outcome'], outcome)
+                    self.assertEqual(row['pending_review'], outcome == 'pending_review')
+                    recorded = tuning.runner.state()['attempts'][row['attempt']]
+                    self.assertEqual(recorded['outcome'], outcome)
+                    self.assertEqual(recorded['provisional']['reason'], result['reason'])
+                    self.assertEqual(json.loads((Path(row['evidence']) / 'classification.json').read_text()), row)
+                self.assertEqual(json.loads((root / 'trials.json').read_text()), tuning.trials)
+                self.assertEqual(completed[cell], [5, 5] if outcome == 'pass' else [])
+
     def test_default_bootstrap_then_own_fourfold(self):
         watchdog = Watchdog({'decode': [10]}, 4, None, clock=lambda: 0)
         self.assertIsNone(watchdog.observe('decode', {'generated_tokens': 1000000}))

@@ -318,6 +318,8 @@ def monitor_process(command, cwd, logfile, runner, attempt_id, watchdog, progres
 
     progress() returns {phase,counters,tool?}; tool is a NEW completion only.
     route_health(route) returns True/False/None. Unknown blame stays pending.
+    Returns {outcome, reason, returncode} on every terminal path. A normal
+    exit's pass means the worker completed; the adapter must still grade it.
     Never wrap trusted Hermes in sandbox_command. Adapter owns launch allowlist.
     """
     attempt = runner.state()["attempts"][attempt_id]
@@ -376,11 +378,13 @@ def monitor_process(command, cwd, logfile, runner, attempt_id, watchdog, progres
                         runner.journal.append("route_pause", route=attempt["route"], reason=reason)
                     if notifier:
                         notifier.send("fault/stall", attempt_id=attempt_id, reason=reason)
-                    return outcome
+                    return {"outcome": outcome, "reason": reason, "returncode": process.returncode}
                 time.sleep(poll)
             # Also clean surviving children on normal actor exit.
             cancel_tree(process, grace=0)
-            return process.returncode
+            return {"outcome": "pass" if process.returncode == 0 else "test_fault",
+                    "reason": "normal_exit" if process.returncode == 0 else "worker_exit",
+                    "returncode": process.returncode}
         except BaseException:
             cancel_tree(process)
             raise

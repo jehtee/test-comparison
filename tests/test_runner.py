@@ -154,7 +154,7 @@ class RunnerTests(unittest.TestCase):
         script = ("import subprocess,time; p=subprocess.Popen(['/bin/sleep','60']); "
                   f"open({str(pidfile)!r},'w').write(str(p.pid)); time.sleep(60)")
         result, c = self.run_actor(script, lambda: {"phase": "running", "counters": {}}, health=False)
-        self.assertEqual(result, "test_fault")
+        self.assertEqual(result["outcome"], "test_fault")
         self.assertEqual(c["provisional"]["reason"], "inactivity")
         self.assertIn(c["route"], self.runner.state()["paused"])
         child = int(pidfile.read_text())
@@ -169,7 +169,7 @@ class RunnerTests(unittest.TestCase):
         result, c = self.run_actor("import time; time.sleep(60)", lambda: {
             "phase": "running", "counters": {},
             "tool": {"signature": "read-same-input", "changed": False, "ok": True}})
-        self.assertEqual(result, "model_failure")
+        self.assertEqual(result["outcome"], "model_failure")
         self.assertEqual(c["state"], "provisional")
         self.assertNotIn(c["route"], self.runner.state()["paused"])
 
@@ -179,7 +179,7 @@ class RunnerTests(unittest.TestCase):
             counter[0] += 1
             return {"phase": "running", "counters": {"decode_tokens": counter[0]}}
         result, c = self.run_actor("import time; time.sleep(60)", progress, ceiling=4)
-        self.assertEqual(result, "pending_review")
+        self.assertEqual(result["outcome"], "pending_review")
         self.assertTrue(c["provisional"]["censored"])
 
     def test_actual_normally_progressing_actor_exceeds_inactivity_window(self):
@@ -190,7 +190,7 @@ class RunnerTests(unittest.TestCase):
         watch = self.measured_watchdog()
         script = f"import time; time.sleep({3 * watch.windows['running']!r})"
         result, c = self.run_actor(script, progress, watch=watch)
-        self.assertEqual(result, 0)
+        self.assertEqual(result, {"outcome": "pass", "reason": "normal_exit", "returncode": 0})
         self.assertEqual(c["state"], "running")  # Adapter must collect/grade next.
         self.assertGreater(counter[0], 1)
         events = self.journal.read()
@@ -231,13 +231,13 @@ class RunnerTests(unittest.TestCase):
 
     def test_tool_sampling_floor_allows_slow_tool(self):
         result, cell, _, _ = self.tool_sampling_floor_actor(0.24)
-        self.assertEqual(result, 0)
+        self.assertEqual(result, {"outcome": "pass", "reason": "normal_exit", "returncode": 0})
         self.assertEqual(self.runner.state()['attempts'][cell['attempt_id']]['state'], 'running')
         self.runner.outcome(cell['attempt_id'], 'pass')
 
     def test_tool_sampling_floor_detects_no_progress(self):
         result, cell, watch, observed = self.tool_sampling_floor_actor(2)
-        self.assertEqual(result, 'pending_review')
+        self.assertEqual(result['outcome'], 'pending_review')
         self.assertGreater(observed[-1] - observed[1], watch.windows['tool'])
         outcome = self.runner.state()['attempts'][cell['attempt_id']]
         self.assertEqual(outcome['provisional']['reason'], 'inactivity')
@@ -254,7 +254,7 @@ class RunnerTests(unittest.TestCase):
             self.runner, cell['attempt_id'], watch,
             lambda: {'phase': 'tool', 'counters': {'completed_tools': 0}},
             lambda route: True, poll=0.1)
-        self.assertEqual(result, 0)
+        self.assertEqual(result, {"outcome": "pass", "reason": "normal_exit", "returncode": 0})
         self.assertEqual(watch.windows['tool'], 3 * 0.1)
         observations = [e['time'] for e in self.journal.read() if e['kind'] == 'progress']
         self.assertGreater(observations[-1] - observations[0], watch.windows['tool'])
@@ -269,7 +269,7 @@ class RunnerTests(unittest.TestCase):
             self.root, self.root / 'sleep.log', self.runner, cell['attempt_id'], watch,
             lambda: {'phase': 'tool', 'counters': {'completed_tools': 0}},
             lambda route: True, poll=0.1)
-        self.assertEqual(result, 'pending_review')
+        self.assertEqual(result['outcome'], 'pending_review')
         self.assertEqual(watch.windows['tool'], 3 * 0.1)
         observations = [e['time'] for e in self.journal.read() if e['kind'] == 'progress']
         self.assertGreater(observations[-1] - observations[0], watch.windows['tool'])
