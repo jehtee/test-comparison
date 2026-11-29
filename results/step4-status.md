@@ -1,8 +1,8 @@
 # Step 4 tuning status
 
-Status: stopped before pilot — TestFault: within-route worker stopped; review monitor evidence: pending_review
+Status: stopped before pilot — TestFault: within-route worker stopped; review monitor evidence: model_failure
 All outcomes are provisional; sponsor adjudications have not been fabricated.
-Evidence: `/Users/sherlock/.hermes/artifacts/test-comparison/tuning-20261129-metadata-retry1`
+Evidence: `/Users/sherlock/.hermes/artifacts/test-comparison/tuning-20261129T024126-watchdog-progress`
 
 ## Frozen setups
 
@@ -17,7 +17,9 @@ Evidence: `/Users/sherlock/.hermes/artifacts/test-comparison/tuning-20261129-met
 
 | Attempt | Provisional result | Evidence |
 |---|---|---|
-| /Users/sherlock/.hermes/artifacts/test-comparison/tuning-20261129-metadata-retry1/subject-0/search-0-planning-small:1 | pass | /Users/sherlock/.hermes/artifacts/test-comparison/tuning-20261129-metadata-retry1/subject-0/search-0-planning-small |
-| /Users/sherlock/.hermes/artifacts/test-comparison/tuning-20261129-metadata-retry1/subject-0/search-0-planning-large:1 | pending_review | /Users/sherlock/.hermes/artifacts/test-comparison/tuning-20261129-metadata-retry1/subject-0/search-0-planning-large |
+| /Users/sherlock/.hermes/artifacts/test-comparison/tuning-20261129T024126-watchdog-progress/subject-0/search-0-planning-small:1 | pass | /Users/sherlock/.hermes/artifacts/test-comparison/tuning-20261129T024126-watchdog-progress/subject-0/search-0-planning-small |
+| /Users/sherlock/.hermes/artifacts/test-comparison/tuning-20261129T024126-watchdog-progress/subject-0/search-0-planning-large:1 | pass | /Users/sherlock/.hermes/artifacts/test-comparison/tuning-20261129T024126-watchdog-progress/subject-0/search-0-planning-large |
+| /Users/sherlock/.hermes/artifacts/test-comparison/tuning-20261129T024126-watchdog-progress/subject-0/search-0-coding-small:1 | pass | /Users/sherlock/.hermes/artifacts/test-comparison/tuning-20261129T024126-watchdog-progress/subject-0/search-0-coding-small |
+| /Users/sherlock/.hermes/artifacts/test-comparison/tuning-20261129T024126-watchdog-progress/subject-0/search-0-coding-large:1 | model_failure | /Users/sherlock/.hermes/artifacts/test-comparison/tuning-20261129T024126-watchdog-progress/subject-0/search-0-coding-large |
 
 No pilot or scored run was started. Raw evidence remains outside git.
