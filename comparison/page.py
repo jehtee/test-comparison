@@ -114,11 +114,13 @@ def _tuning_cell(t, out):
     if not t:
         return "<td class=na><b>not run</b><div class=note>6 setups × 4 cells + 4 holdouts</div></td>"
     done, total = t.get("done", 0), t.get("total", 28)
+    count = t.get("setup_count", 6)
+    coverage = f"<div class=note>{count} setups × 4 cells + 4 holdouts</div>"
     if t.get("setup"):
-        return f"<td class=ok><b>setup chosen</b><div class=note>{_e(t['setup'])}</div></td>"
+        return f"<td class=ok><b>setup chosen</b>{coverage}<div class=note>{_e(t['setup'])}</div></td>"
     css = "run" if t.get("running") else "na"
     note = f"<div class=note>{_e(t.get('note', ''))}</div>" if t.get("note") else ""
-    return f"<td class={css}><b>{done}/{total} runs</b>{note}</td>"
+    return f"<td class={css}><b>{done}/{total} runs</b>{coverage}{note}</td>"
 
 
 def step_status(state, ops):

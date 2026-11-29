@@ -26,26 +26,72 @@ def tuning_options(agent_class):
     import inspect
     signature = inspect.signature(agent_class)
     names = ('context_length', 'reasoning_config', 'temperature', 'top_p',
-             'max_iterations', 'max_tokens')
+             'max_iterations', 'max_tokens', 'request_overrides')
     supported = [name for name in names if name in signature.parameters]
     defaults = {name: signature.parameters[name].default for name in supported
                 if signature.parameters[name].default is not inspect.Parameter.empty}
     return {'agent_parameters': supported, 'defaults': defaults,
+            'config_parameters': ['context_length'],
             'subagents': {'supported': False, 'reason': 'registered broker surface excludes delegation'},
             'concurrency': 1, 'request_parameters': ['max_tokens']}
 
 
 def tuning_kwargs(setup, agent_class):
-    supported = tuning_options(agent_class)['agent_parameters']
+    return checked_tuning_kwargs(setup, tuning_options(agent_class))
+
+
+def checked_tuning_kwargs(setup, options):
+    """Merge only disjoint request leaves, not overlapping constructor controls."""
+    supported = options['agent_parameters']
     merged = {}
     if setup.get('subagents') != {}:
         raise RuntimeError('subagents unsupported within isolated broker surface')
     for dimension in ('context', 'thinking', 'sampling', 'session'):
         values = setup[dimension]
-        if not isinstance(values, dict) or set(values) - set(supported) or set(values) & set(merged):
+        if not isinstance(values, dict):
             raise RuntimeError('unsupported or conflicting tuning constructor option')
-        merged.update(values)
+        if dimension == 'context' and set(values) == {'context_length'}:
+            value = values['context_length']
+            if ('context_length' not in options.get('config_parameters', []) or
+                    type(value) is not int or value <= 0):
+                raise RuntimeError('unsupported context pin')
+            continue
+        if set(values) - set(supported):
+            raise RuntimeError('unsupported or conflicting tuning constructor option')
+        for key, value in values.items():
+            if key == 'request_overrides' and key in merged:
+                merge_request(merged[key], value)
+            elif key in merged:
+                raise RuntimeError('unsupported or conflicting tuning constructor option')
+            else:
+                import copy
+                merged[key] = copy.deepcopy(value)
     return merged
+
+
+def merge_request(target, values):
+    if not isinstance(values, dict):
+        raise RuntimeError('request overrides must be dictionaries')
+    for key, value in values.items():
+        if key not in target:
+            import copy
+            target[key] = copy.deepcopy(value)
+        elif isinstance(target[key], dict) and isinstance(value, dict):
+            merge_request(target[key], value)
+        else:
+            raise RuntimeError('conflicting request override: ' + key)
+
+
+def pin_context(agent, setup):
+    """Use Hermes's existing context pin and compressor, never a guessed wire key."""
+    value = setup.get('context', {}).get('context_length')
+    if value is not None:
+        from agent.agent_init import set_config_context_length
+        set_config_context_length(agent, value)
+        compressor = agent.context_compressor
+        compressor.update_model(agent.model, value, base_url=agent.base_url,
+                                api_key=agent.api_key, provider=agent.provider,
+                                api_mode=agent.api_mode)
 
 
 class Recorder:
@@ -311,6 +357,7 @@ def main():
                         tool_progress_callback=lambda *a, **k: recorder.event("progress", values=a, details=k),
                         reasoning_callback=lambda text: recorder.event("reasoning_progress", size=len(text)),
                         step_callback=lambda *a, **k: recorder.event("step", values=a, details=k))
+        pin_context(agent, config.get('tuning_setup', {}))
         if agent.valid_tool_names != allowed:
             raise RuntimeError(f"Unexpected tool surface: {sorted(agent.valid_tool_names)}")
         agent._persist_disabled = True
@@ -318,7 +365,8 @@ def main():
                        sampling=config.get('tuning_setup', {}).get('sampling', 'unmodified Hermes/engine defaults'),
                        token_cap=config.get('generation_ceiling', 'per-request parameters; no override'),
                        workspace=str(workspace.path), input_hashes=workspace.hashes(),
-                       hermes_python=sys.executable, context_length=getattr(agent, "context_length", None))
+                       hermes_python=sys.executable,
+                       context_length=config.get('tuning_setup', {}).get('context', {}).get('context_length'))
         if config.get("dry_run"):
             dump(root / "worker-result.json", {"status": "dry_run", "tools": sorted(allowed)})
             return

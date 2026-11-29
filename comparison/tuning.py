@@ -366,26 +366,37 @@ def checked_manifest(path, runtime_options):
     manifest = json.loads(external(path).read_text())
     if set(manifest.get('routes', {})) != set(ELIGIBLE):
         raise TestFault('manifest must name the exact six eligible subjects')
-    from comparison.runtime import tuning_kwargs
+    from comparison.runtime import checked_tuning_kwargs
     # Validation uses the discovered allowlist without constructing an agent.
     for model, route in manifest['routes'].items():
         if route['hard_limit'] is not None:
             allowance([], route['hard_limit'])
         setups = candidates(route['options'])
-        if len(setups) != 6 or len({fingerprint(s) for s in setups}) != 6:
-            raise TestFault('discovery does not provide six distinct legal setups: ' + model)
+        if not 1 <= len(setups) <= 6 or len({fingerprint(s) for s in setups}) != len(setups):
+            raise TestFault('discovery must provide 1–6 distinct legal setups: ' + model)
+        route['setup_count'] = len(setups)
+        for dimension in OPTION_ORDER:
+            evidence = route.get('sources', {}).get(dimension, [])
+            if ([r.get('value') for r in evidence] != route['options'][dimension] or
+                    any(not r.get('source') for r in evidence)):
+                raise TestFault('axis value source missing: ' + model + ': ' + dimension)
         for setup in setups:
-            keys = []
             if setup['subagents'] != {}:
                 raise TestFault('delegation is not supported by the broker surface')
             for dimension in OPTION_ORDER[:-1]:
                 if not isinstance(setup[dimension], dict):
                     raise TestFault('setup dimensions must be explicit constructor dictionaries')
-                keys.extend(setup[dimension])
-            if len(keys) != len(set(keys)) or set(keys) - set(runtime_options['agent_parameters']):
-                raise TestFault('option unsupported by installed explicit Hermes constructor')
-            if set(keys) & {'max_tokens'}:
+            try:
+                applied = checked_tuning_kwargs(setup, runtime_options)
+            except RuntimeError as exc:
+                raise TestFault('option unsupported by installed explicit Hermes constructor: ' + str(exc)) from exc
+            request = applied.get('request_overrides', {})
+            body = request.get('extra_body', {})
+            forbidden = {'model', 'messages', 'stream', 'stream_options', 'tools', 'max_tokens'}
+            if 'max_tokens' in applied or (set(request) | set(body)) & {'max_tokens', 'max_completion_tokens'}:
                 raise TestFault('generation is a measured allowance, not a candidate hyperparameter')
+            if (set(request) | set(body)) & forbidden:
+                raise TestFault('request overrides cannot change route or broker identity')
             probe = route['probe_overrides'].get(fingerprint(setup))
             if not isinstance(probe, dict) or set(probe) & {'model', 'messages', 'stream', 'stream_options', 'tools', 'max_tokens'}:
                 raise TestFault('missing or invalid route-discovered direct-probe mapping')
@@ -393,7 +404,7 @@ def checked_manifest(path, runtime_options):
         for phase in ('request', 'prefill', 'decode', 'tool'):
             samples = route.get('baselines', {}).get(phase, [])
             if not samples or any(type(n) not in (float, int) or n <= 0 or not math.isfinite(n) for n in samples):
-                raise TestFault('measured route watchdog baseline missing: ' + phase)
+                raise TestFault('measured route watchdog baseline missing: ' + model + ': ' + phase)
     return manifest
 
 
@@ -454,7 +465,9 @@ class Tuning:
         self.runner = Runner(self.journal)
         self.notifier = notifier
         self.trials, self.frozen = [], {}
-        self.progress = {m: dict(done=0, total=28, running=False, setup=None, note='queued')
+        self.progress = {m: dict(done=0, total=4 * manifest.get('routes', {}).get(m, {}).get('setup_count', 6) + 4,
+                                setup_count=manifest.get('routes', {}).get(m, {}).get('setup_count', 6),
+                                running=False, setup=None, note='queued')
                          for m in ELIGIBLE}
         self.current = None
 
@@ -727,7 +740,9 @@ def main():
     if args.artifacts is None:
         parser.error('--artifacts is required (fresh directory under authorized artifact root)')
     root = external(args.artifacts)
-    root.mkdir(parents=True, exist_ok=False)
+    if root.exists() and (args.validate_only or any(p.name != 'manifest.json' for p in root.iterdir())):
+        raise SystemExit('run artifact directory must be new or contain only its manifest')
+    root.mkdir(parents=True, exist_ok=True)
     if args.validate_only:
         validate_corpus(root / 'checker-validation')
         print('Synthetic reference/mutant checks passed; no subjects launched. Evidence: ' + str(root))
@@ -748,7 +763,7 @@ def main():
         described = subprocess.check_output([str(REPO / 'bin/hermes-runtime'), 'comparison.runtime', '--describe-options'], cwd=REPO, text=True)
         options = json.loads(described)
         dump(root / 'runtime-options.json', options)
-        tuning.manifest = checked_manifest(args.manifest, options)
+        tuning = Tuning(root, checked_manifest(args.manifest, options))
         dump(root / 'manifest.json', tuning.manifest)
         from comparison.workboard import ArtifactBoardChannel
         tuning.notifier = Notifier(tuning.journal, ArtifactBoardChannel(
