@@ -116,6 +116,9 @@ def _tuning_cell(t, out):
     if not t:
         return "<td class=na><b>not run</b></td>"
     done, total = t.get("done", 0), t.get("total", 28)
+    count = t.get("setup_count", 6)
+    if count != 6:  # fewer legal setups: DESIGN.md section 4 publishes the reduced count
+        total = f"{total} · {count} setups"
     if t.get("setup"):
         word, css = ("inconclusive", "warn") if t.get("inconclusive") else ("setup chosen", "ok")
         return f"<td class={css}><b>{word}</b><div class=note>{done}/{total} runs</div></td>"
