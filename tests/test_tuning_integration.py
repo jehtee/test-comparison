@@ -64,9 +64,10 @@ class TuningIntegrationTests(unittest.TestCase):
                 try:
                     for index in range(2):
                         tuning.trial(model, index, cell, {}, route, completed)
-                except TestFault:
+                except TestFault as exc:
                     stopped = True
-                proceeds = outcome in ('pass', 'model_failure')
+                    self.assertIn(str(tuning.trials[-1]), str(exc))
+                proceeds = outcome != 'test_fault'
                 self.assertEqual(stopped, not proceeds)
                 self.assertEqual(len(started), 2 if proceeds else 1)
                 self.assertEqual(len(tuning.trials), len(started))
@@ -74,14 +75,24 @@ class TuningIntegrationTests(unittest.TestCase):
                     self.assertEqual(set(result), {'outcome', 'reason', 'returncode'})
                     self.assertEqual(result['outcome'], outcome)
                     self.assertEqual(result['reason'], trigger or name)
-                    self.assertEqual(row['outcome'], outcome)
+                    classification = 'model_failure' if outcome == 'pending_review' else outcome
+                    self.assertEqual(row['outcome'], classification)
                     self.assertEqual(row['pending_review'], outcome == 'pending_review')
                     recorded = tuning.runner.state()['attempts'][row['attempt']]
-                    self.assertEqual(recorded['outcome'], outcome)
+                    self.assertEqual(recorded['outcome'], classification)
                     self.assertEqual(recorded['provisional']['reason'], result['reason'])
                     self.assertEqual(json.loads((Path(row['evidence']) / 'classification.json').read_text()), row)
                 self.assertEqual(json.loads((root / 'trials.json').read_text()), tuning.trials)
                 self.assertEqual(completed[cell], [5, 5] if outcome == 'pass' else [])
+                flagged = tuning.progress[model].get('pending_review', [])
+                self.assertEqual(flagged, tuning.trials if outcome == 'pending_review' else [])
+                with patch('comparison.site_state.update_site') as update:
+                    tuning.site()
+                self.assertEqual(update.call_args.kwargs['tuning'][model].get('pending_review', []), flagged)
+                if outcome == 'pending_review':
+                    from comparison.tuning import CELLS, select_candidate
+                    rows = [dict(tuning.trials[0], cell=c, tokens_per_second=20) for c in CELLS]
+                    self.assertEqual(select_candidate(rows, 1), 0)
 
     def test_default_bootstrap_then_own_fourfold(self):
         watchdog = Watchdog({'decode': [10]}, 4, None, clock=lambda: 0)

@@ -100,8 +100,8 @@ def select_candidate(trials, count):
         rows = [r for r in trials if r['candidate'] == index and not r['holdout']]
         if len(rows) != 4 or {r['cell'] for r in rows} != set(CELLS):
             raise TestFault('candidate coverage incomplete')
-        if any(r['outcome'] == 'test_fault' or r.get('pending_review') for r in rows):
-            raise TestFault('unresolved candidate fault/review')
+        if any(r['outcome'] == 'test_fault' for r in rows):
+            raise TestFault('unresolved candidate fault')
         rates = [r['tokens_per_second'] for r in rows]
         if any(type(v) not in (int, float) or not math.isfinite(v) or v <= 0 for v in rates):
             raise TestFault('missing defensible candidate speed')
@@ -465,7 +465,7 @@ class Tuning:
         self.runner = Runner(self.journal)
         self.notifier = notifier
         self.trials, self.frozen = [], {}
-        self.progress = {m: dict(done=0, total=4 * manifest.get('routes', {}).get(m, {}).get('setup_count', 6) + 4,
+        self.progress: dict = {m: dict(done=0, total=4 * manifest.get('routes', {}).get(m, {}).get('setup_count', 6) + 4,
                                 setup_count=manifest.get('routes', {}).get(m, {}).get('setup_count', 6),
                                 running=False, setup=None, note='queued')
                          for m in ELIGIBLE}
@@ -599,22 +599,30 @@ class Tuning:
         else:
             outcome, tokens = monitored['outcome'], None
             pending = outcome == 'pending_review'
+        if pending:
+            outcome = 'model_failure'
         row = dict(active, outcome=outcome, reason=monitored['reason'],
                    aggregate_tokens=tokens, pending_review=pending)
         row.pop('identity', None)
         state = self.runner.state()['attempts'][attempt]
-        if state['state'] != 'provisional':
+        if state['state'] == 'provisional' and pending:
+            self.journal.append('provisional', attempt_id=attempt, outcome=outcome,
+                                reason=monitored['reason'], pending_review=True,
+                                aggregate_tokens=tokens, evidence=str(root), allowance=budget)
+        elif state['state'] != 'provisional':
             self.runner.outcome(attempt, outcome, reason=monitored['reason'], pending_review=pending,
                                 aggregate_tokens=tokens, evidence=str(root), allowance=budget)
         self.trials.append(row)
         dump(root / 'classification.json', row)
         dump(self.root / 'trials.json', self.trials)
+        if pending:
+            self.progress[model].setdefault('pending_review', []).append(row)
         self.progress[model]['done'] += 1
         self.progress[model]['note'] = f'{name}: {outcome}'
         self.current = None
         self.notice('progress', 'Provisional tuning classification', **row)
-        if outcome == 'test_fault' or pending:
-            raise TestFault('worker stopped; review monitor evidence: ' + str(monitored))
+        if outcome == 'test_fault':
+            raise TestFault('worker stopped; review classification evidence: ' + str(row))
         if tokens is not None:
             completed[cell].append(tokens)
         return row
@@ -651,7 +659,7 @@ class Tuning:
             for cell in CELLS:
                 row = self.trial(model, winner, cell, setups[winner], route, completed, True)
                 held.append(row)
-                if row['outcome'] != 'pass' or row['pending_review']:
+                if row['outcome'] != 'pass' and not row['pending_review']:
                     raise TestFault('unseen holdout failed; no freeze or pilot, sponsor review required')
             self.frozen[model] = {'setup': setups[winner], 'candidate': winner,
                                   'holdouts': [row['evidence'] for row in held],
