@@ -425,7 +425,7 @@ def classify_worker(root, fixture, cap):
             raise TestFault('completed tuning lacks aggregate completion usage')
         usage.append(count)
     total = sum(usage)
-    if total >= cap:
+    if cap is not None and total >= cap:
         return 'model_failure', total, True
     collected = root / 'collected'
     if fixture['cell'].startswith('planning'):

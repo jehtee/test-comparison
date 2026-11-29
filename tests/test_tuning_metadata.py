@@ -8,13 +8,27 @@ from unittest.mock import patch
 
 from comparison.isolation import TestFault
 from comparison.page import _tuning_cell
-from comparison.tuning import ELIGIBLE, Tuning, checked_manifest, dump
+from comparison.tuning import ELIGIBLE, Tuning, checked_manifest, classify_worker, dump, planning_fixture
 from comparison.tuning_metadata import measured_baselines, route
 
 FIXTURES = Path(__file__).parent / 'fixtures/tuning'
 
 
 class MetadataDiscoveryTests(unittest.TestCase):
+    def test_uncapped_first_result_still_grades_and_finite_cap_still_applies(self):
+        telemetry = json.loads((FIXTURES / 'gate-telemetry.json').read_text())
+        completion = next(e for e in telemetry['events'] if e['kind'] == 'completion')
+        tokens = completion['tokens']
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            dump(root / 'worker-result.json', {'status': 'completed', 'samples': [
+                {'complete': True, 'usage': {'completion_tokens': tokens}}]})
+            fixture = planning_fixture('planning-small')
+            # No submitted plan fails grading, rather than crashing on None or
+            # being misclassified as exceeding a nonexistent bootstrap cap.
+            self.assertEqual(classify_worker(root, fixture, None), ('model_failure', tokens, False))
+            self.assertEqual(classify_worker(root, fixture, tokens), ('model_failure', tokens, True))
+
     def test_recorded_metadata_and_gate_to_checked_manifest_and_page(self):
         telemetry = json.loads((FIXTURES / 'gate-telemetry.json').read_text())
         metadata = json.loads((FIXTURES / 'model-metadata.json').read_text())

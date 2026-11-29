@@ -2,7 +2,7 @@
 
 Read-only metadata discovery produced a checked manifest for the six admitted subjects. No models were loaded during discovery. Retained gate events supply all four watchdog phase baselines; bootstrap policy deadlines are not measurements.
 
-Manifest: `/Users/sherlock/.hermes/artifacts/test-comparison/tuning-20261129-metadata/manifest.json`
+Manifest: `/Users/sherlock/.hermes/artifacts/test-comparison/tuning-20261129-metadata-retry1/manifest.json`
 
 Each model has six coverage-selected legal setups. Published value order breaks ties. Context, thinking and decoding values carry metadata file hashes and source/revision records; the Hermes options export supplies session/subagent evidence. Direct probes use the same flattened wire options as the agent requests.
 
@@ -19,6 +19,6 @@ All subjects use subagents off only: the isolated Hermes broker does not admit d
 
 The smaller context is a conservative byte/token fit bound, not a claim of an exact tokenizer-minimum: the larger public large-cell snapshot/prompt, retained request/tool overhead, and fourfold observed output headroom. Exact inputs, byte counts and hashes are retained in the metadata artifact directory's fit evidence. The maximum comes from each model's config/model_info, not an engine runtime context default.
 
-Recorded gate and metadata fixtures exercise discovery, measured baselines, source enforcement, missing-phase rejection, generation-control rejection, two-setup progress totals, and reduced-count rendering. Full suite: 108 tests passed (`python3 -m unittest discover -s tests -q`).
+Recorded gate and metadata fixtures exercise discovery, measured baselines, source enforcement, missing-phase rejection, generation-control rejection, two-setup progress totals, and reduced-count rendering. The first launch reached the first measured trial, then exposed a controller fault: completed-result grading compared aggregate tokens with a None bootstrap ceiling. The guard now applies only to finite ceilings; missing usage, unfinished output and finite-cap checks remain unchanged. The original evidence is retained under `tuning-20261129-metadata`; it is not a subject failure. Full suite after the fix: 109 tests passed (`python3 -m unittest discover -s tests -q`).
 
 Tuning remains provisional pending sponsor review. No pilot or scored round is authorized by this record.
