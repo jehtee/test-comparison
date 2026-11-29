@@ -1,0 +1,225 @@
+"""The live results page: one table, one row per model, every step's status.
+
+Usage: python3 -m comparison.page        (writes ARTIFACTS/site/index.html)
+
+Inputs, all optional except the gate record:
+  results/initial-gate-20261128.json     gate speeds (three-sample medians)
+  results/gate-verdicts.json             sponsor's gate verdicts
+  ARTIFACTS/site-state.json              steps, sizes, extra gates, and per-step records:
+      "tuning": {model: {"done": n, "total": n, "running": bool,
+                         "setup": str|null, "note": str}}
+      "pilot" | "scored": {model: {"planning"|"coding": [run, run, run]}}
+          run = {"status": "pass"|"model_failure"|"test_fault"|"running"|"not_run",
+                 "score": int|null, "note": str}
+  ARTIFACTS/ops-status.json              {"now": str, "next": str, "updated": iso}
+"""
+import datetime as dt
+import html
+import json
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+ARTIFACTS = Path.home() / ".hermes/artifacts/test-comparison"
+
+MODELS = [  # brief order; short name, full name
+    ("Laguna-S-2.1", "TensorFold/Laguna-S-2.1-MLX-4bit"),
+    ("Devstral-Small-2", "mlx-community/Devstral-Small-2-24B-Instruct-2512-4bit"),
+    ("KAT-Coder-V2.5", "mlx-community/KAT-Coder-V2.5-Dev-OptiQ-4bit"),
+    ("Mistral-Small-4", "mlx-community/Mistral-Small-4-119B-2603-4bit"),
+    ("Qwen3.8-27B", "mlx-community/Qwen3.8-27B-4bit"),
+    ("gemma-4-31b", "mlx-community/gemma-4-31b-it-4bit"),
+    ("inkling-2-mini", "inkling-2-mini"),
+    ("Qwen3.8-Flash-Next", "qwen3.8-flash-next:125b-mlx"),
+]
+CONTROLS = [("Sonnet", "claude-sonnet-5-5"), ("Terra", "gpt-6.1-terra")]
+STEPS = ["design", "build and checks", "initial gate", "tuning", "pilot",
+         "scored round", "findings"]
+FAMILIES = [("planning", "Planning"), ("coding", "Coding")]
+RUNGS = 16
+LABEL = {"pass": "pass", "model_failure": "failed", "test_fault": "test fault",
+         "running": "running", "not_run": "not run"}
+CSS = {"pass": "ok", "model_failure": "bad", "test_fault": "warn",
+       "running": "run", "not_run": "na"}
+
+
+def _load(path):
+    try:
+        return json.loads(Path(path).read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def _e(text):
+    return html.escape(str(text))
+
+
+def _when(iso):
+    try:
+        t = dt.datetime.fromisoformat(iso).astimezone()
+        return t.strftime("%a %d %b %H:%M")
+    except (TypeError, ValueError):
+        return ""
+
+
+def gate_cells(state):
+    record = _load(REPO / "results/initial-gate-20261128.json")
+    verdicts = _load(REPO / "results/gate-verdicts.json")
+    speeds = {}
+    for row in record.get("subjects", []):
+        if isinstance(row, dict) and row.get("median_decode_tokens_per_second"):
+            speeds[row["subject"]] = row["median_decode_tokens_per_second"]
+    for model, gate in state.get("gates", {}).items():
+        if gate.get("tokens_per_second"):
+            speeds[model] = gate["tokens_per_second"]
+    return speeds, verdicts
+
+
+def _run_cell(run):
+    status = run.get("status", "not_run")
+    score = run.get("score")
+    head = LABEL.get(status, status)
+    if score is not None:
+        head = f"{score}/{RUNGS} · {head}"
+    note = run.get("note", "")
+    body = f"<b>{_e(head)}</b>" + (f"<div class=note>{_e(note)}</div>" if note else "")
+    return f"<td class={CSS.get(status, 'na')}>{body}</td>"
+
+
+def _family_cells(record, out):
+    cells = []
+    for key, _ in FAMILIES:
+        runs = (record or {}).get(key) or []
+        for i in range(3):
+            run = runs[i] if i < len(runs) else {}
+            cells.append("<td class=skip></td>" if out else _run_cell(run))
+        scores = [r.get("score") for r in runs if r.get("score") is not None]
+        if out or len(scores) < 3:
+            cells.append("<td class=score></td>")
+        else:
+            s = sorted(scores)
+            cells.append(f"<td class=score><b>{s[1]}</b><div class=note>spread {s[2]-s[0]}</div></td>")
+    return cells
+
+
+def _tuning_cell(t, out):
+    if out:
+        return "<td class=skip></td>"
+    if not t:
+        return "<td class=na><b>not run</b><div class=note>6 setups × 4 cells</div></td>"
+    done, total = t.get("done", 0), t.get("total", 24)
+    if t.get("setup"):
+        return f"<td class=ok><b>setup chosen</b><div class=note>{_e(t['setup'])}</div></td>"
+    css = "run" if t.get("running") else "na"
+    note = f"<div class=note>{_e(t.get('note', ''))}</div>" if t.get("note") else ""
+    return f"<td class={css}><b>{done}/{total} runs</b>{note}</td>"
+
+
+def step_status(state, ops):
+    steps = dict(state.get("steps", {}))
+    for name in STEPS:
+        steps.setdefault(name, {"status": "not started"})
+    return steps
+
+
+def render():
+    state = _load(ARTIFACTS / "site-state.json")
+    ops = _load(ARTIFACTS / "ops-status.json")
+    sizes = state.get("model_sizes", {})
+    speeds, verdicts = gate_cells(state)
+    tuning, pilot, scored = (state.get(k, {}) for k in ("tuning", "pilot", "scored"))
+    steps = step_status(state, ops)
+
+    done = [(n, s) for n, s in steps.items() if s.get("status") == "done"]
+    last = max(done, key=lambda d: d[1].get("when", "")) if done else None
+    now = ops.get("now") or "nothing is running"
+    nxt = ops.get("next") or next((n for n in STEPS if steps[n].get("status") != "done"), "")
+    updated = _when(ops.get("updated", "")) or dt.datetime.now().strftime("%a %d %b %H:%M")
+
+    out = ["<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>",
+           "<title>Model comparison</title><style>",
+           ":root{--bg:#fff;--fg:#1d1d1f;--mut:#6e6e73;--line:#d2d2d7;--ok:#dff3e4;--bad:#fbe2e2;"
+           "--warn:#fdf0d5;--run:#dde9fb;--na:#f2f2f4}",
+           "@media(prefers-color-scheme:dark){:root{--bg:#161618;--fg:#f2f2f4;--mut:#a1a1a6;--line:#3a3a3c;"
+           "--ok:#1f3a27;--bad:#4a2323;--warn:#4a3b1c;--run:#1d3050;--na:#242426}}",
+           "body{background:var(--bg);color:var(--fg);font:14px/1.4 system-ui,sans-serif;margin:16px}",
+           "h1{font-size:22px;margin:0 0 4px}.facts{color:var(--mut);margin:0 0 12px}",
+           ".status{border:1px solid var(--line);border-radius:8px;padding:10px 14px;margin:0 0 14px;max-width:60em}",
+           ".status div{margin:2px 0}.steps{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 16px}",
+           ".steps span{border:1px solid var(--line);border-radius:12px;padding:2px 10px}",
+           ".steps .done{background:var(--ok)}.steps .running{background:var(--run)}",
+           ".wrap{overflow-x:auto}table{border-collapse:collapse;min-width:900px}",
+           "th,td{border:1px solid var(--line);padding:5px 7px;vertical-align:top;text-align:left}",
+           "th{background:var(--na);font-weight:600}td{min-width:70px;max-width:220px}",
+           ".name b{display:block}.name .note{max-width:200px;word-break:break-all}",
+           ".note{color:var(--mut);font-size:12px}.ok{background:var(--ok)}.bad{background:var(--bad)}",
+           ".warn{background:var(--warn)}.run{background:var(--run)}.na{background:var(--na);color:var(--mut)}",
+           ".skip{background:repeating-linear-gradient(45deg,var(--na),var(--na) 4px,var(--bg) 4px,var(--bg) 8px)}",
+           ".out td.name{color:var(--mut)}.score{text-align:center}.sep td{border:0;padding:10px 0 4px;font-weight:600}",
+           "</style><body>",
+           "<h1>Model comparison</h1>",
+           f"<p class=facts>Updated {_e(updated)}. Reload to refresh. Local models on Adlerbot through Hermes; "
+           "Sonnet and Terra are reference only, not ranked.</p>",
+           "<div class=status>",
+           f"<div><b>Running now:</b> {_e(now)}</div>",
+           f"<div><b>Last finished:</b> {_e(last[0]) + ' (' + _e(_when(last[1].get('when'))) + ')' if last else '—'}"
+           + (f" — {_e(last[1]['note'])}" if last and last[1].get('note') and last[0] != 'design' else "") + "</div>",
+           f"<div><b>Next:</b> {_e(nxt)}</div></div>",
+           "<div class=steps>"]
+    for name in STEPS:
+        st = steps[name].get("status", "not started")
+        css = "done" if st == "done" else "running" if st == "running" else ""
+        mark = "✓ " if st == "done" else "● " if st == "running" else ""
+        out.append(f"<span class='{css}'>{mark}{_e(name)}</span>")
+    out.append("</div>")
+
+    head1 = ["<th rowspan=2>Model</th><th rowspan=2>Gate</th><th rowspan=2>Tuning</th>"]
+    head2 = []
+    for _, title in FAMILIES:
+        head1.append(f"<th colspan=4>{title} (scored round, rungs passed of {RUNGS})</th>")
+        head2 += ["<th>run 1</th><th>run 2</th><th>run 3</th><th>median</th>"]
+    out += ["<div class=wrap><table>", "<tr>" + "".join(head1) + "</tr>", "<tr>" + "".join(head2) + "</tr>"]
+
+    rows_in, rows_out = [], []
+    for short, full in MODELS:
+        v = verdicts.get(full, {})
+        out_model = v.get("verdict") == "out"
+        tps = speeds.get(full)
+        gate_body = (f"<b>{'out' if out_model else 'passed'}</b>"
+                     f"<div class=note>{f'{tps:.1f} tok/s' if tps else 'no speed'} · {_e(sizes.get(full, '?'))}</div>")
+        if v.get("reason"):
+            gate_body += f"<div class=note>{_e(v['reason'])}</div>"
+        gate_css = "bad" if out_model else "ok" if v.get("verdict") == "in" else "na"
+        row = [f"<td class=name><b>{_e(short)}</b><div class=note>{_e(full)}</div></td>",
+               f"<td class={gate_css}>{gate_body}</td>",
+               _tuning_cell(tuning.get(full), out_model)]
+        row += _family_cells(scored.get(full), out_model)
+        (rows_out if out_model else rows_in).append(
+            f"<tr class={'out' if out_model else 'in'}>" + "".join(row) + "</tr>")
+    out += rows_in
+    if rows_out:
+        out.append("<tr class=sep><td colspan=11>Out at the gate</td></tr>")
+        out += rows_out
+    out.append("<tr class=sep><td colspan=11>Reference models (not ranked)</td></tr>")
+    for short, full in CONTROLS:
+        row = [f"<td class=name><b>{_e(short)}</b><div class=note>{_e(full)}</div></td>",
+               "<td class=na><b>n/a</b><div class=note>not gated</div></td>",
+               "<td class=na><b>n/a</b><div class=note>default setup</div></td>"]
+        row += _family_cells(scored.get(full), False)
+        out.append("<tr>" + "".join(row) + "</tr>")
+    out += ["</table></div>",
+            "<p class=facts>Each run cell: rungs passed out of 16, its outcome and a one-line reason. "
+            "Median is of three runs; a gap between two models counts only if it is larger than both spreads. "
+            "A test fault never counts against a model; it is fixed and rerun.</p>"]
+    return "\n".join(out)
+
+
+def main():
+    site = ARTIFACTS / "site"
+    site.mkdir(parents=True, exist_ok=True)
+    tmp = site / "index.html.tmp"
+    tmp.write_text(render())
+    tmp.replace(site / "index.html")
+
+
+if __name__ == "__main__":
+    main()

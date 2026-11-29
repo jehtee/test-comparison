@@ -1,0 +1,11 @@
+{
+  "_source": "results/sponsor-ruling-gate-20261128.md (sponsor) and owner decisions of 2026-11-28",
+  "TensorFold/Laguna-S-2.1-MLX-4bit": {"verdict": "in"},
+  "mlx-community/KAT-Coder-V2.5-Dev-OptiQ-4bit": {"verdict": "in"},
+  "mlx-community/Qwen3.8-27B-4bit": {"verdict": "in"},
+  "mlx-community/gemma-4-31b-it-4bit": {"verdict": "in"},
+  "inkling-2-mini": {"verdict": "in"},
+  "qwen3.8-flash-next:125b-mlx": {"verdict": "in"},
+  "mlx-community/Mistral-Small-4-119B-2603-4bit": {"verdict": "out", "reason": "wrote the list reversal wrong all 5 times"},
+  "mlx-community/Devstral-Small-2-24B-Instruct-2512-4bit": {"verdict": "out", "reason": "sent its write call as plain text, so it never ran"}
+}
