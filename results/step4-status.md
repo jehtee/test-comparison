@@ -1,8 +1,8 @@
 # Step 4 tuning status
 
-Status: stopped before pilot — TestFault: within-route worker stopped; review monitor evidence: model_failure
+Status: stopped before pilot — TestFault: worker stopped; review monitor evidence: {'outcome': 'pass', 'reason': 'normal_exit', 'returncode': 0}
 All outcomes are provisional; sponsor adjudications have not been fabricated.
-Evidence: `/Users/sherlock/.hermes/artifacts/test-comparison/tuning-20261129T024126-watchdog-progress`
+Evidence: `/Users/sherlock/.hermes/artifacts/test-comparison/tuning-20261129T025615-monitor-contract`
 
 ## Frozen setups
 
@@ -21,5 +21,8 @@ Evidence: `/Users/sherlock/.hermes/artifacts/test-comparison/tuning-20261129T024
 | /Users/sherlock/.hermes/artifacts/test-comparison/tuning-20261129T024126-watchdog-progress/subject-0/search-0-planning-large:1 | pass | /Users/sherlock/.hermes/artifacts/test-comparison/tuning-20261129T024126-watchdog-progress/subject-0/search-0-planning-large |
 | /Users/sherlock/.hermes/artifacts/test-comparison/tuning-20261129T024126-watchdog-progress/subject-0/search-0-coding-small:1 | pass | /Users/sherlock/.hermes/artifacts/test-comparison/tuning-20261129T024126-watchdog-progress/subject-0/search-0-coding-small |
 | /Users/sherlock/.hermes/artifacts/test-comparison/tuning-20261129T024126-watchdog-progress/subject-0/search-0-coding-large:1 | model_failure | /Users/sherlock/.hermes/artifacts/test-comparison/tuning-20261129T024126-watchdog-progress/subject-0/search-0-coding-large |
+| /Users/sherlock/.hermes/artifacts/test-comparison/tuning-20261129T025615-monitor-contract/subject-0/speed-0:1 | pass | /Users/sherlock/.hermes/artifacts/test-comparison/tuning-20261129T025615-monitor-contract/subject-0/speed-0 |
+| /Users/sherlock/.hermes/artifacts/test-comparison/tuning-20261129T025615-monitor-contract/subject-0/search-1-planning-small:1 | pass | /Users/sherlock/.hermes/artifacts/test-comparison/tuning-20261129T025615-monitor-contract/subject-0/search-1-planning-small |
+| /Users/sherlock/.hermes/artifacts/test-comparison/tuning-20261129T025615-monitor-contract/subject-0/search-1-planning-large:1 | model_failure | /Users/sherlock/.hermes/artifacts/test-comparison/tuning-20261129T025615-monitor-contract/subject-0/search-1-planning-large |
 
 No pilot or scored run was started. Raw evidence remains outside git.
