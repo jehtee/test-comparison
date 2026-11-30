@@ -23,7 +23,7 @@ What failed while building and running this test, why, and what works. Read this
 - **Each stage draws seeds from its own base** (tuning, smoke, pilot, scored). A shared seed formula made the pilot repeat smoke instances.
 - **Run one model through one task of each family on the real setup before any full run.** Unit tests with fakes didn't catch the real engine behaviour above.
 - **Project the schedule from the first measured cells, before the full run.** The ladder was sized by expected workload, not measured time. At level 7, Laguna, a fast model, took 17.5 min per cell, so the pilot needed over a week, against a two-day limit. Time a few levels on a fast and a slow model, scale by tokens/s, and resize before launching.
-- **A level's task text holds only that level's rules.** C1's contract carried the shared rules for C3–C16, and a model looped on them and failed C1 with nothing written. A ladder with no floor ranks nothing. Check that the bottom rung's text names no later feature.
+- **A level's task text holds only that level's rules.** C1's contract carried the shared rules for C3–C16, and a model looped on them and failed C1 with nothing written. A ladder with no floor ranks nothing. Check that the bottom rung's text names no later feature. Scoping didn't stop Laguna's C1 loop (temperature 0, thinking on); it looped on unstated error order instead. So a single model's loop at C1 is a model result: judge the floor by every model's C1, not by one.
 - **Build defensively, but not on every unknown.** Raising on every unexpected condition stopped the run again and again.
 
 ## Agents and tokens
