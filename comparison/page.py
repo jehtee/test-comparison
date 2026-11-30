@@ -112,8 +112,9 @@ def _grid(runs):
             running = (m.group(1), rung, rep)
     if not grid:
         return None, None, None
+    reps_present = sorted({rep for rep, _ in grid})
     rows = []
-    for rep in (1, 2, 3):
+    for rep in reps_present:
         sq = "".join(f"<i class='sq {SQ.get(grid.get((rep, r)), '')}' title='level {r}, run {rep}: "
                      f"{LABEL.get(grid.get((rep, r), 'not_run'), grid.get((rep, r), 'not run'))}'></i>"
                      for r in range(1, RUNGS + 1))
@@ -122,10 +123,12 @@ def _grid(runs):
     passed = sum(v == "pass" for v in grid.values())
     summary = f"{len(finished)}/{len(grid)} done · {passed} passed"
     reps = []
-    for rep in (1, 2, 3):
+    for rep in reps_present:
         vals = [grid.get((rep, r)) for r in range(1, RUNGS + 1)]
         if all(v in ("pass", "model_failure") for v in vals):
             reps.append(sum(v == "pass" for v in vals))
+    if len(reps) == 1 and len(reps_present) == 1:
+        summary += f" · score {reps[0]}/{RUNGS}"
     if len(reps) == 3:
         r = sorted(reps)
         summary += f" · median {r[1]}/{RUNGS}, spread {r[2] - r[0]}"
@@ -299,7 +302,7 @@ def render():
             active = ("Scored round", short) + run
         out.append("<tr>" + "".join(row) + "</tr>")
     out += ["</table></div>",
-            "<p class=facts>Each grid: one square per difficulty level (1 to 16, left to right), one row per run (3 runs). "
+            "<p class=facts>Each grid: one square per difficulty level (1 to 16, left to right), one row per run (the pilot has one run, the scored round three). "
             "<i class='sq ok'></i> passed <i class='sq bad'></i> failed <i class='sq warn'></i> test fault "
             "<i class='sq run'></i> running now <i class='sq'></i> not run yet. "
             "Median is of three runs; a gap between two models counts only if it is larger than both spreads. "
@@ -307,7 +310,7 @@ def render():
     if active:
         step_name, short, fam, _letter, rung, rep = active
         since = _when((state.get("now") or {}).get("since"))
-        now = (f"{step_name}: {short}, {fam} level {rung} of {RUNGS}, run {rep} of 3"
+        now = (f"{step_name}: {short}, {fam} level {rung} of {RUNGS}" + (f", run {rep} of 3" if step_name != "Pilot" else "")
                + (f" (step running since {since})" if since else ""))
     return "\n".join(out).replace("@@NOW@@", _e(now))
 
