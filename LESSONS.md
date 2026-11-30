@@ -20,6 +20,7 @@ What failed while building and running this test, why, and what works. Read this
 - **A fault in one trial must never stop the run.** Record it, move on, retry it once at the end. The same goes for a failed holdout, which marks that model's tuning inconclusive. Halting everything breaks criterion 9 and turns every new fault into a paid fix turn.
 - **The generation ceiling is fixed** at 100k tokens and enforced while streaming. A ceiling that depends on usage figures fails whenever usage is missing. A hit is a model failure when the request's wall time matches decoding at the model's measured tokens/s. Hidden reasoning (Ollama inkling) reports in usage but barely streams, so the streamed count isn't evidence against the hit.
 - **Shared logic lives in `comparison/runner.py`** (watchdog, monitor, stop logic) and is imported by tuning. Fix it there so every step gets the fix.
+- **Each stage draws seeds from its own base** (tuning, smoke, pilot, scored). A shared seed formula made the pilot repeat smoke instances.
 - **Run one model through one task of each family on the real setup before any full run.** Unit tests with fakes didn't catch the real engine behaviour above.
 - **Build defensively, but not on every unknown.** Raising on every unexpected condition stopped the run again and again.
 
