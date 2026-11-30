@@ -145,7 +145,7 @@ class RunnerTests(unittest.TestCase):
         result, c = self.run_actor(script, lambda: {"phase": "running", "counters": {}}, health=False)
         self.assertEqual(result["outcome"], "test_fault")
         self.assertEqual(c["provisional"]["reason"], "inactivity")
-        self.assertIn(c["route"], self.runner.state()["paused"])
+        self.assertNotIn(c["route"], self.runner.state()["paused"])
         child = int(pidfile.read_text())
         status = subprocess.run(["/bin/ps", "-o", "stat=", "-p", str(child)],
                                 capture_output=True, text=True).stdout.strip()

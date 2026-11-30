@@ -261,9 +261,10 @@ outcome -> sponsor-reviewed final outcome. Durably journal transitions and all
 results-page data (section 7), including progress, setups and telemetry. Resume
 only from journaled boundaries, never count an interrupted partial attempt as
 an extra replicate or pick the best retry. A model failure proceeds to the next
-queued job. Infrastructure faults pause only the affected route, continue
-unaffected jobs, and emit an alert. Unresolved faults leave a visibly incomplete
-round, not an invented ranking.
+queued job. Test faults are recorded and emit an alert, never pause a route,
+and continue to the next trial. After the last trial, retry each test-faulted
+trial once; a second fault remains test_fault and the runner still finishes.
+Unresolved faults leave a visibly incomplete round, not an invented ranking.
 
 Stall means no change for one fixed 300 s window in any of: bytes received on
 the engine response stream, worker.log size, CPU time of the Hermes worker and

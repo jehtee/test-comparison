@@ -401,11 +401,18 @@ def classify_worker(root, fixture, cap):
     if result['status'] != 'completed' or not samples:
         raise TestFault('subject did not produce a complete measured result')
     usage = []
+    usage_source = 'aggregate'
     for sample in samples:
         count = (sample.get('usage') or {}).get('completion_tokens')
-        if not sample.get('complete') or type(count) is not int or count < 0:
-            raise TestFault('completed tuning lacks aggregate completion usage')
+        sample_source = 'aggregate'
+        if type(count) is not int or count < 0:
+            count = sample.get('tokens')
+            if count is None:
+                count = sample.get('streamed_tokens', sample.get('chunks', 0))
+            sample_source = usage_source = 'streamed'
+        sample['usage_source'] = sample_source
         usage.append(count)
+    dump(root / 'worker-result.json', result)
     total = sum(usage)
     if cap is not None and total >= cap:
         return 'model_failure', total, True
@@ -422,7 +429,8 @@ def classify_worker(root, fixture, cap):
     else:
         submitted = collected / 'ledger.py'
         passed = submitted.is_file() and grade_code(submitted.read_text(), fixture, root / 'grading')
-    dump(root / 'grading-summary.json', {'pass': passed, 'aggregate_tokens': total})
+    dump(root / 'grading-summary.json', {'pass': passed, 'aggregate_tokens': total,
+                                         'usage_source': usage_source})
     return ('pass' if passed else 'model_failure'), total, False
 
 
@@ -467,23 +475,11 @@ class Tuning:
         source = external(source)
         if json.loads((source / 'manifest.json').read_text()) != self.manifest:
             raise TestFault('carry requires the same manifest')
-        # Inspect every historical evidence directory, not only the latest row:
-        # carried rows may point into an older run whose ceiling was misclassified.
-        ceiling_keys = set()
-        for path in source.parent.glob('tuning-*/trials.json'):
-            manifest_path = path.parent / 'manifest.json'
-            if not manifest_path.exists() or json.loads(manifest_path.read_text()) != self.manifest:
-                continue
-            for row in json.loads(path.read_text()):
-                log = Path(row['evidence']) / 'worker.log'
-                if log.exists() and 'generation ceiling' in log.read_text(errors='replace'):
-                    ceiling_keys.add(self.trial_key(row))
         rows = json.loads((source / 'trials.json').read_text())
         for old in rows:
             key = self.trial_key(old)
             record = self.progress[old['model']]
-            log = Path(old['evidence']) / 'worker.log'
-            if key in ceiling_keys or (log.exists() and 'generation ceiling' in log.read_text(errors='replace')) or old['outcome'] not in ('pass', 'model_failure'):
+            if old['outcome'] not in ('pass', 'model_failure'):
                 self.reruns.add(key)
                 record['rerun'] = record.get('rerun', 0) + 1
                 continue
@@ -602,6 +598,8 @@ class Tuning:
                 completed[cell].append(row['aggregate_tokens'])
             return row
         name = ('holdout' if holdout else 'search') + '-' + str(index) + '-' + cell
+        if getattr(self, 'retrying', False):
+            name += '-retry'
         root = self.root / ('subject-' + str(ELIGIBLE.index(model))) / name
         fixture = prepare_trial(root, model, cell, setup, holdout)
         budget = {'tokens': GENERATION_CEILING, 'source': 'fixed per-trial completion tokens'}
@@ -649,11 +647,71 @@ class Tuning:
         self.progress[model]['note'] = f'{name}: {outcome}'
         self.current = None
         self.notice('progress', 'Provisional tuning classification', **row)
-        if outcome == 'test_fault' and not holdout:
-            raise TestFault('worker stopped; review classification evidence: ' + str(row))
         if tokens is not None:
             completed[cell].append(tokens)
         return row
+
+    def safe_trial(self, model, index, cell, setup, route, completed, holdout=False):
+        """A trial fault is evidence, not an orchestration stop."""
+        try:
+            return self.trial(model, index, cell, setup, route, completed, holdout)
+        except TestFault as exc:
+            active: dict = self.current or dict(model=model, candidate=index, cell=cell,
+                                         holdout=holdout, evidence=str(self.root))
+            row = {k: v for k, v in active.items() if k != 'identity'}
+            row.update(outcome='test_fault', reason=str(exc), aggregate_tokens=None)
+            if self.current:
+                attempt = active['attempt']
+                if self.runner.state()['attempts'][attempt]['state'] != 'provisional':
+                    self.runner.outcome(attempt, 'test_fault', reason=str(exc), evidence=row['evidence'])
+                dump(Path(row['evidence']) / 'classification.json', row)
+            self.trials.append(row)
+            self.progress[model]['done'] += 1
+            self.current = None
+            dump(self.root / 'trials.json', self.trials)
+            return row
+
+    def retry_faults(self):
+        from comparison.gates import controller
+        faults = [row for row in self.trials if row['outcome'] == 'test_fault']
+        for old in faults:
+            model = old['model']
+            route = self.manifest['routes'][model]
+            setup = candidates(route['options'])[old['candidate']]
+            engine = 'ollama' if model in ('inkling-2-mini', 'qwen3.8-flash-next:125b-mlx') else 'mlx'
+            subject = self.root / ('subject-' + str(ELIGIBLE.index(model)))
+            try:
+                controller(subject, 'retry-switch', 'switch', '--engine', engine, model)
+                self.retrying = True
+                row = self.safe_trial(model, old['candidate'], old['cell'], setup, route,
+                                      {cell: [] for cell in CELLS}, old['holdout'])
+                row['retry_of'] = old.get('attempt', old['evidence'])
+                # Keep the first fault in its journal/evidence, not as an extra replicate.
+                self.trials.remove(old)
+                self.progress[model]['done'] -= 1
+                if 'tokens_per_second' in old:
+                    row['tokens_per_second'] = old['tokens_per_second']
+                if 'attempt' in row:
+                    dump(Path(row['evidence']) / 'classification.json', row)
+            except TestFault as exc:
+                old['retry_fault'] = str(exc)
+            finally:
+                self.retrying = False
+                self.current = None
+                self.progress[model]['running'] = False
+            dump(self.root / 'trials.json', self.trials)
+        for model, frozen in self.frozen.items():
+            if not any(row['model'] == model for row in faults):
+                continue
+            rows = [r for r in self.trials if r['model'] == model]
+            if frozen.get('candidate') is not None:
+                held = [r for r in rows if r['holdout'] and r['candidate'] == frozen['candidate']]
+                frozen['holdouts'] = [r['evidence'] for r in held]
+                frozen['status'] = 'frozen' if len(held) == len(CELLS) and all(
+                    r['outcome'] == 'pass' for r in held) and not any(
+                    r['outcome'] == 'test_fault' for r in rows) else 'inconclusive'
+            self.progress[model].update(running=False, note=frozen['status'] + '; sponsor review pending')
+        dump(self.root / 'frozen.json', self.frozen)
 
     def run(self):
         from comparison.gates import controller, telemetry
@@ -674,13 +732,25 @@ class Tuning:
             completed = {cell: [] for cell in CELLS}
             rows = []
             for index, setup in enumerate(setups):
-                candidate_rows = [self.trial(model, index, cell, setup, route, completed) for cell in CELLS]
-                speed = self.speed(model, index, setup, route)
+                candidate_rows: list[dict] = [self.safe_trial(model, index, cell, setup, route, completed) for cell in CELLS]
+                if all(row.get('model') == model and self.trial_key(row) in self.carried and
+                       type(row.get('tokens_per_second')) in (int, float) and
+                       row['tokens_per_second'] > 0 for row in candidate_rows):
+                    speed = statistics.median(row['tokens_per_second'] for row in candidate_rows)
+                else:
+                    speed = self.speed(model, index, setup, route)
                 for row in candidate_rows:
                     row['tokens_per_second'] = speed
                 rows.extend(candidate_rows)
                 dump(self.root / 'trials.json', self.trials)
-            winner = select_candidate(rows, len(setups))
+            try:
+                winner = select_candidate(rows, len(setups))
+            except TestFault as exc:
+                self.frozen[model] = {'status': 'inconclusive', 'reason': str(exc),
+                                      'review': 'provisional; no sponsor adjudication supplied'}
+                self.progress[model].update(running=False, note='inconclusive: ' + str(exc))
+                dump(self.root / 'frozen.json', self.frozen)
+                continue
             # Holdouts belong to the selected setup. Keep old evidence, but do not
             # count a superseded setup's holdouts toward the active coverage.
             stale = [row for row in self.trials if row['model'] == model and
@@ -700,7 +770,7 @@ class Tuning:
                         model=model, candidate=winner)
             held = []
             for cell in CELLS:
-                row = self.trial(model, winner, cell, setups[winner], route, completed, True)
+                row = self.safe_trial(model, winner, cell, setups[winner], route, completed, True)
                 held.append(row)
             inconclusive = any(row['outcome'] != 'pass' for row in held)
             status = 'inconclusive' if inconclusive else 'frozen'
@@ -713,6 +783,7 @@ class Tuning:
                     if inconclusive else 'frozen; sponsor review pending')
             self.progress[model].update(running=False, setup=setups[winner], note=note)
             self.notice('progress', note, model=model, candidate=winner)
+        self.retry_faults()
 
     def interrupted(self, reason):
         if self.current:
@@ -726,7 +797,6 @@ class Tuning:
             dump(Path(row['evidence']) / 'classification.json', row)
             if 'cell' in row and not any(r['attempt'] == attempt for r in self.trials):
                 self.trials.append(row)
-            self.journal.append('route_pause', route='adlerbot', reason=reason)
         dump(self.root / 'trials.json', self.trials)
         dump(self.root / 'stopped.json', {'reason': reason, 'current': self.current})
 
@@ -739,7 +809,7 @@ class Tuning:
                   'Evidence: `' + str(self.root) + '`', '', '## Frozen setups', '']
         for model in ELIGIBLE:
             report.append('- `' + model + '`: ' + (json.dumps(self.frozen[model]['setup'], sort_keys=True)
-                          if model in self.frozen else 'not frozen'))
+                          if model in self.frozen and 'setup' in self.frozen[model] else 'not frozen; inconclusive'))
         report += ['', '## Attempts', '', '| Attempt | Provisional result | Evidence |', '|---|---|---|']
         for attempt in attempts:
             report.append('| ' + attempt['attempt_id'].replace('|', '\\|') + ' | ' +

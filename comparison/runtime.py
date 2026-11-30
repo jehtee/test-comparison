@@ -112,8 +112,8 @@ class Recorder:
         used = 0
         for sample in self.samples:
             tokens = (sample.get('usage') or {}).get('completion_tokens')
-            if not sample.get('complete') or type(tokens) is not int or tokens < 0:
-                raise RuntimeError('missing aggregate usage; cannot enforce tuning allowance')
+            if type(tokens) is not int or tokens < 0:
+                tokens = sample.get('tokens') or sample.get('chunks', 0)
             used += tokens
         remaining = self.generation_ceiling - used
         if remaining <= 0:
@@ -193,6 +193,7 @@ class MeasuredStream:
 
     def __iter__(self):
         chunks = 0
+        streamed_tokens = 0
         usage = None
         finishes = []
         complete = False
@@ -201,6 +202,14 @@ class MeasuredStream:
                 raw = chunk.model_dump()
                 self.recorder.event("stream", index=self.index, chunk=raw)
                 chunks += 1
+                if any(any(choice.get('delta', {}).get(key) for key in
+                           ('content', 'reasoning_content', 'reasoning', 'tool_calls'))
+                       for choice in raw.get('choices', [])):
+                    streamed_tokens += 1
+                    if (self.recorder.generation_ceiling is not None and
+                            sum(s.get('tokens') or 0 for s in self.recorder.samples) +
+                            streamed_tokens >= self.recorder.generation_ceiling):
+                        raise GenerationCeiling('aggregate tuning generation ceiling')
                 for choice in raw.get("choices", []):
                     if choice.get("finish_reason"):
                         finishes.append(choice["finish_reason"])
@@ -211,7 +220,10 @@ class MeasuredStream:
             complete = True
         finally:
             try:
-                sample = dict(index=self.index, tokens=(usage or {}).get("completion_tokens"),
+                tokens = (usage or {}).get('completion_tokens')
+                source = 'aggregate' if type(tokens) is int and tokens >= 0 else 'streamed'
+                sample = dict(index=self.index, tokens=tokens if source == 'aggregate' else streamed_tokens,
+                              usage_source=source, streamed_tokens=streamed_tokens,
                               chunks=chunks, complete=complete, usage=usage,
                               finishes=finishes, request_start=self.start)
                 self.recorder.samples.append(sample)

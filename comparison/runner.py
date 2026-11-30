@@ -374,8 +374,6 @@ def monitor_process(command, cwd, logfile, runner, attempt_id, watchdog, progres
                         outcome = "model_failure"
                     runner.outcome(attempt_id, outcome, reason=reason, route_healthy=healthy,
                                    logfile=str(logfile), censored=reason == "generation_ceiling")
-                    if healthy is not True:
-                        runner.journal.append("route_pause", route=attempt["route"], reason=reason)
                     if notifier:
                         notifier.send("fault/stall", attempt_id=attempt_id, reason=reason)
                     return {"outcome": outcome, "reason": reason, "returncode": process.returncode}

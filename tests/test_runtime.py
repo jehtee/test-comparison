@@ -52,12 +52,13 @@ class RuntimeTests(unittest.TestCase):
             self.assertEqual(events[-1]['kind'], 'completion')
             self.assertEqual(json.loads((Path(root) / 'samples.json').read_text()), [sample])
 
-    def test_no_usage_is_not_invented(self):
+    def test_no_usage_uses_labeled_streamed_count(self):
         with tempfile.TemporaryDirectory(dir=Path.home() / '.hermes/cache/scratch') as root:
             recorder = Recorder(Path(root))
             list(MeasuredStream([Chunk({'choices': [{'delta': {'content': 'abc'}}]})], recorder, 1, 0))
             self.assertIsNone(recorder.samples[0]['usage'])
-            self.assertIsNone(recorder.samples[0]['tokens'])
+            self.assertEqual(recorder.samples[0]['tokens'], 1)
+            self.assertEqual(recorder.samples[0]['usage_source'], 'streamed')
 
     def test_interrupted_stream_records_incomplete_and_releases(self):
         with tempfile.TemporaryDirectory(dir=Path.home() / '.hermes/cache/scratch') as root:

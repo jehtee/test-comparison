@@ -6,7 +6,7 @@ What failed while building and running this test, why, and what works. Read this
 
 - **Speed has to be measured on its own.** Timing taken inside an agent job is skewed by tool calls and buffered streams. Measure decode tokens/s with three plain streamed completions of at least 512 tokens each, and take the median.
 - **MLX gives no live token count.** Usage arrives only when generation ends, and `/metrics` returns 404. For liveness, use bytes on the response stream. Don't treat either as a speed measurement.
-- **Some responses have no usage field.** Fall back to the streamed count. Never treat a missing usage field as the model's fault.
+- **Some responses have no usage field.** Fall back to the live streamed count, label usage_source as streamed, and use the same fallback for the next request's remaining ceiling. Never treat missing usage as the model's fault.
 - **Model type support varies by engine.** MLX can't load qwen4_exp (Qwen3.8-Flash-Next); Ollama can. Check the load log before blaming the model.
 - **gpt-oss Harmony tool syntax isn't parsed** by the host engine; it arrives as plain text. The owner removed gpt-oss from the test.
 - **Tool-call format failures belong to the model** when the same parser accepted an earlier call from it in the same job (Devstral). Evidence the engine never exposes, such as raw pre-parser tokens, can't decide a ruling, so don't wait for it.

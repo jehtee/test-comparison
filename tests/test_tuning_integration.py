@@ -15,6 +15,58 @@ from comparison.tuning import ELIGIBLE, Tuning, GENERATION_CEILING, plan_referen
 
 
 class TuningIntegrationTests(unittest.TestCase):
+    def test_fake_worker_without_usage_is_graded_normally(self):
+        from comparison.runtime import MeasuredStream, Recorder
+        from comparison.tuning import classify_worker, dump
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            recorder = Recorder(root, generation_ceiling=100)
+            class Chunk:
+                def model_dump(self):
+                    return {'choices': [{'delta': {'content': 'x'}}]}
+            list(MeasuredStream(iter([Chunk()] * 5), recorder, 1, time.monotonic()))
+            self.assertEqual(recorder.request_budget({})['max_tokens'], 95)
+            fixture = planning_fixture('planning-small')
+            (root / 'collected').mkdir()
+            dump(root / 'collected/plan.json', plan_reference(fixture))
+            dump(root / 'worker-result.json', {'status': 'completed', 'samples': recorder.samples})
+            self.assertEqual(classify_worker(root, fixture, 100), ('pass', 5, False))
+            summary = json.loads((root / 'grading-summary.json').read_text())
+            self.assertEqual(summary['usage_source'], 'streamed')
+
+    def test_raised_trial_fault_continues_and_retries_once_at_end(self):
+        from comparison.tuning import CELLS
+        for repeat_fault in (False, True):
+            with self.subTest(repeat_fault=repeat_fault), tempfile.TemporaryDirectory() as folder, ExitStack() as stack:
+                root = Path(folder)
+                tuning = Tuning(root, {'routes': {m: {'options': {}} for m in ELIGIBLE}})
+                stack.enter_context(patch('comparison.tuning.validate_corpus'))
+                stack.enter_context(patch('comparison.tuning.candidates', return_value=[{}]))
+                stack.enter_context(patch('comparison.gates.controller'))
+                stack.enter_context(patch('comparison.gates.telemetry', side_effect=lambda p, n, m:
+                    {'engine': 'ollama' if m in ('inkling-2-mini', 'qwen3.8-flash-next:125b-mlx') else 'mlx'}))
+                stack.enter_context(patch.object(tuning, 'notice'))
+                stack.enter_context(patch.object(tuning, 'speed', return_value=20))
+                seen = []
+                def trial(model, index, cell, setup, route, completed, holdout=False):
+                    seen.append((model, cell, holdout))
+                    if model == ELIGIBLE[0] and cell == CELLS[0] and not holdout:
+                        if repeat_fault or seen.count((model, cell, holdout)) == 1:
+                            raise TestFault('injected trial fault')
+                    row = dict(model=model, candidate=index, cell=cell, holdout=holdout,
+                               outcome='pass', evidence=str(root), aggregate_tokens=5)
+                    tuning.trials.append(row)
+                    return row
+                stack.enter_context(patch.object(tuning, 'trial', side_effect=trial))
+                tuning.run()
+                self.assertEqual(seen[1], (ELIGIBLE[0], CELLS[1], False))
+                self.assertEqual(seen[-1], (ELIGIBLE[0], CELLS[0], False))
+                self.assertEqual(seen.count(seen[0]), 2)
+                row = next(r for r in tuning.trials if r['model'] == ELIGIBLE[0] and r['cell'] == CELLS[0])
+                self.assertEqual(row['outcome'], 'test_fault' if repeat_fault else 'pass')
+                self.assertFalse(tuning.runner.state()['paused'])
+                self.assertIn(ELIGIBLE[-1], tuning.frozen)
+
     def test_trial_monitor_terminal_contract(self):
         cases = (
             ('normal_exit', None, True, 0, 'pass'),
@@ -60,16 +112,9 @@ class TuningIntegrationTests(unittest.TestCase):
                                          side_effect=lambda *args: identity if healthy or args[1] != 'stall-health'
                                          else {'pid': 456, 'engine': 'mlx'}))
                 stack.enter_context(patch.object(tuning, 'notice'))
-                stopped = False
-                try:
-                    for index in range(2):
-                        tuning.trial(model, index, cell, {}, route, completed)
-                except TestFault as exc:
-                    stopped = True
-                    self.assertIn(str(tuning.trials[-1]), str(exc))
-                proceeds = outcome != 'test_fault'
-                self.assertEqual(stopped, not proceeds)
-                self.assertEqual(len(started), 2 if proceeds else 1)
+                for index in range(2):
+                    tuning.trial(model, index, cell, {}, route, completed)
+                self.assertEqual(len(started), 2)
                 self.assertEqual(len(tuning.trials), len(started))
                 for row, result in zip(tuning.trials, observed):
                     self.assertEqual(set(result), {'outcome', 'reason', 'returncode'})
@@ -119,7 +164,7 @@ class TuningIntegrationTests(unittest.TestCase):
                 tuning.site()
             self.assertIn('inconclusive', update.call_args.kwargs['tuning'][ELIGIBLE[0]]['note'])
 
-    def test_carry_reuses_finished_results_except_historical_ceiling_hits(self):
+    def test_carry_reuses_every_finished_non_fault_result(self):
         from comparison.tuning import dump
         with tempfile.TemporaryDirectory() as folder, ExitStack() as stack:
             root = Path(folder)
@@ -152,10 +197,10 @@ class TuningIntegrationTests(unittest.TestCase):
             stack.enter_context(patch('comparison.tuning.candidates', return_value=[{}] * 4))
             tuning = Tuning(dest, manifest)
             tuning.carry(source)
-            self.assertEqual(len(tuning.carried), 3)
-            self.assertEqual(tuning.reruns, {(model, 3, 'planning-small', False)})
-            self.assertEqual(tuning.progress[model]['carried'], 3)
-            self.assertEqual(tuning.progress[model]['rerun'], 1)
+            self.assertEqual(len(tuning.carried), 4)
+            self.assertEqual(tuning.reruns, set())
+            self.assertEqual(tuning.progress[model]['carried'], 4)
+            self.assertEqual(tuning.progress[model]['rerun'], 0)
             completed = {'planning-small': []}
             self.assertEqual(tuning.trial(model, 0, 'planning-small', {}, {}, completed)['outcome'], 'pass')
             self.assertEqual(completed['planning-small'], [5])
