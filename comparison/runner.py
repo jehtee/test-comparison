@@ -222,6 +222,31 @@ class Runner:
                             authorization=authorization)
         return attempt_id
 
+    def retry_faults(self, execute):
+        """After draining the queue, retry each provisional test fault once.
+
+        execute receives the new cell and may record its own outcome; otherwise
+        its returned status and evidence are recorded here. No sponsor ruling
+        or tuning retry policy is changed.
+        """
+        cells = list(self.state()["cells"].values())
+        if any(c["state"] in PHASES[:5] for c in cells):
+            raise ValueError("fault retries require a drained queue")
+        for cell in cells:
+            if (cell["state"] != "provisional" or cell.get("outcome") != "test_fault"
+                    or cell["retry"] != 0):
+                continue
+            attempt = cell["cell_id"] + ":2"
+            self.journal.append("retry", cell_id=cell["cell_id"], attempt_id=attempt,
+                                authorization="one end-of-round test-fault retry")
+            try:
+                result = execute(self.state()["cells"][cell["cell_id"]])
+            except Exception as exc:
+                result = dict(status="test_fault", reason=f"{type(exc).__name__}: {exc}")
+            if self.state()["attempts"][attempt]["state"] in PHASES[:5]:
+                result = dict(result)
+                self.outcome(attempt, result.pop("status"), **result)
+
     def recover(self):
         for c in self.state()["cells"].values():
             if c["state"] in PHASES[1:5]:

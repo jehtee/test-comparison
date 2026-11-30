@@ -23,17 +23,47 @@ class PilotTests(unittest.TestCase):
             self.assertEqual(set(row['setup']), {'context', 'thinking', 'sampling', 'session', 'subagents'})
             self.assertEqual(row['tuning_run_id'], 'tuning-20261130T033740-streamed-usage')
 
-    def test_smoke_is_subset_of_same_pilot_queue(self):
+    def test_smoke_uses_same_path_with_disjoint_pilot_seeds(self):
         full = selection('pilot', self.setups)
         smoke = selection('pilot', self.setups, True)
         self.assertEqual(len(full), 6 * 3 * 2 * 16)
         self.assertEqual(len(smoke), 2)
-        self.assertTrue(all(c in full for c in smoke))
+        self.assertTrue({c['seed'] for c in full}.isdisjoint(c['seed'] for c in smoke))
         self.assertEqual([(c['model'], c['family'], c['level']) for c in smoke],
                          [('inkling-2-mini', 'P', 1), ('inkling-2-mini', 'C', 1)])
         self.assertNotIn(1701, [c['seed'] for c in full])
         self.assertNotIn(23017, [c['seed'] for c in full])
         self.assertIs(Pilot.launch, Tuning.launch)
+
+    def test_pilot_seeds_do_not_overlap_smoke(self):
+        pilot = {c['seed'] for c in selection('pilot', self.setups)}
+        smoke = {c['seed'] for c in selection('smoke', self.setups, True)}
+        self.assertFalse(pilot & smoke)
+
+    def test_shared_retry_records_fault_then_pass_once(self):
+        from comparison.runner import Journal, Runner
+
+        with tempfile.TemporaryDirectory() as folder:
+            runner = Runner(Journal(Path(folder) / 'journal.jsonl'))
+            cell = selection('fake', self.setups, True)[0]
+            runner.enqueue([cell])
+            runner.outcome(cell['attempt_id'], 'test_fault', reason='fake fault')
+            calls = []
+
+            def execute(retry):
+                calls.append(retry)
+                self.assertEqual(retry['retry'], 1)
+                self.assertNotEqual(retry['attempt_id'], cell['attempt_id'])
+                self.assertEqual(retry['seed'], cell['seed'])
+                return dict(status='pass', evidence='fake recovered cell')
+
+            runner.retry_faults(execute)
+            runner.retry_faults(execute)
+            state = runner.state()
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(state['cells'][cell['cell_id']]['outcome'], 'pass')
+            self.assertEqual(state['attempts'][cell['attempt_id']]['outcome'], 'test_fault')
+            self.assertEqual(len(state['attempts']), 2)
 
     def measured(self, root):
         dump(root / 'worker-result.json', {'status': 'completed', 'samples': [{'streamed_tokens': 3}]})
@@ -96,7 +126,7 @@ class PilotTests(unittest.TestCase):
             pilot.initialize()
             with patch('comparison.pilot.controller', side_effect=RuntimeError('route unavailable')) as load:
                 pilot.execute()
-            self.assertEqual(load.call_count, 2)
+            self.assertEqual(load.call_count, 4)
             self.assertTrue(all(c['outcome'] == 'test_fault' for c in pilot.runner.state()['cells'].values()))
             state = json.loads((Path(folder) / 'site/site-state.json').read_text())
             self.assertEqual(state['steps']['pilot']['status'], 'blocked')

@@ -22,6 +22,7 @@ SETUPS = REPO / 'results/setups.json'
 
 def selection(round_id, setups, smoke=False):
     cells = []
+    seed_base = 810000 if smoke else 910000
     for model in (('inkling-2-mini',) if smoke else ELIGIBLE):
         for replicate in range(1, 2 if smoke else 4):
             for family in ('P', 'C'):
@@ -29,7 +30,7 @@ def selection(round_id, setups, smoke=False):
                     cell_id = f'{round_id}:{model}:{family}{level}:{replicate}'
                     cells.append(dict(cell_id=cell_id, attempt_id=cell_id + ':1',
                         round=round_id, model=model, family=family, level=level,
-                        replicate=replicate, seed=810000 + replicate * 1000 +
+                        replicate=replicate, seed=seed_base + replicate * 1000 +
                         (100 if family == 'C' else 0) + level,
                         setup_hash=fingerprint(setups[model]['setup']), route='adlerbot',
                         control=False, retry=0))
@@ -147,11 +148,17 @@ class Pilot(Tuning):
             raise TestFault('pilot already started; no automatic seed retry or restart')
         self.publish()
         self.notify('start', 'Pilot smoke starting' if self.smoke else 'Pilot starting')
-        for index, cell in enumerate(manifest['cells']):
-            root = self.root / f'trial-{index:04}'
+        indices = {cell['cell_id']: index for index, cell in enumerate(manifest['cells'])}
+
+        def run_cell(cell):
+            root = self.root / f"trial-{indices[cell['cell_id']]:04}"
+            if cell['retry']:
+                root = root.with_name(root.name + '-retry')
             attempt, model = cell['attempt_id'], cell['model']
             self.current = dict(model=model, attempt=attempt)
             try:
+                if cell['retry']:
+                    prepare(root, cell, self.setups[model]['setup'])
                 config = json.loads((root / 'config.json').read_text())
                 if config['tuning_setup'] != self.setups[model]['setup']:
                     raise TestFault('frozen setup changed')
@@ -184,6 +191,11 @@ class Pilot(Tuning):
             self.current = None
             self.publish()
             self.notify('progress', f"{model} {cell['family']}{cell['level']}: {graded['status']}")
+            return graded
+
+        for cell in manifest['cells']:
+            run_cell(cell)
+        self.runner.retry_faults(run_cell)
         outcomes = [c['outcome'] for c in self.runner.state()['cells'].values()]
         dump(self.root / 'summary.json', {'outcomes': outcomes, 'smoke': self.smoke,
             'calibration_approved': False, 'next': 'sponsor review; no automatic full pilot or scored run'})
