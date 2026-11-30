@@ -22,6 +22,7 @@ What failed while building and running this test, why, and what works. Read this
 - **Shared logic lives in `comparison/runner.py`** (watchdog, monitor, stop logic) and is imported by tuning. Fix it there so every step gets the fix.
 - **Each stage draws seeds from its own base** (tuning, smoke, pilot, scored). A shared seed formula made the pilot repeat smoke instances.
 - **Run one model through one task of each family on the real setup before any full run.** Unit tests with fakes didn't catch the real engine behaviour above.
+- **Project the schedule from the first measured cells, before the full run.** The ladder was sized by expected workload, not measured time. At level 7, Laguna, a fast model, took 17.5 min per cell, so the pilot needed over a week, against a two-day limit. Time a few levels on a fast and a slow model, scale by tokens/s, and resize before launching.
 - **Build defensively, but not on every unknown.** Raising on every unexpected condition stopped the run again and again.
 
 ## Agents and tokens
