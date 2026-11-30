@@ -18,7 +18,7 @@ What failed while building and running this test, why, and what works. Read this
 
 - **Stall detection: one fixed no-progress window** (300 s) across simple signals: stream bytes, worker log growth, worker and child CPU time, workspace writes. Calibrated per-phase windows built from millisecond baselines killed running tool calls; that cost four rounds of fixes.
 - **A fault in one trial must never stop the run.** Record it, move on, retry it once at the end. The same goes for a failed holdout, which marks that model's tuning inconclusive. Halting everything breaks criterion 9 and turns every new fault into a paid fix turn.
-- **The generation ceiling is fixed** at 100k tokens and enforced while streaming. A ceiling that depends on usage figures fails whenever usage is missing.
+- **The generation ceiling is fixed** at 100k tokens and enforced while streaming. A ceiling that depends on usage figures fails whenever usage is missing. A hit is a model failure when the request's wall time matches decoding at the model's measured tokens/s. Hidden reasoning (Ollama inkling) reports in usage but barely streams, so the streamed count isn't evidence against the hit.
 - **Shared logic lives in `comparison/runner.py`** (watchdog, monitor, stop logic) and is imported by tuning. Fix it there so every step gets the fix.
 - **Run one model through one task of each family on the real setup before any full run.** Unit tests with fakes didn't catch the real engine behaviour above.
 - **Build defensively, but not on every unknown.** Raising on every unexpected condition stopped the run again and again.
