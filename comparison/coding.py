@@ -764,8 +764,25 @@ def collect_submission(workspace, bundle, destination):
         return {"class": "test_fault", "reason": str(exc)}
 
 
+# Public examples by the level that introduces the operation. Each level's file shows only
+# the operations that level has, so no level's material shows later levels (sponsor ruling
+# sponsor-ruling-coding-examples-20261130.md).
+PUBLIC_EXAMPLES = [
+    (3, ['self.assertEqual(x.batch([]), [])']),
+    (4, ['e = {"op": "reserve", "args": ["a", "r", 2]}',
+         'self.assertEqual(x.apply("id", e), 8)',
+         'self.assertEqual(x.apply("id", e), 8)']),
+    (5, ['self.assertEqual(x.cancel("r"), 10)']),
+    (6, ['self.assertEqual(x.version("a"), 3)']),
+    (8, ['s = x.snapshot()', 'self.assertEqual(x.snapshot(s), s)']),
+    (9, ['self.assertEqual(x.restore(s), [])']),
+    (10, ['x.create("b", 0)', 'self.assertEqual(x.transfer("a", "b", 2), [8, 2])']),
+]
+
+
 def public_tests(level):
-    return '''import unittest
+    added = [line for start, lines in PUBLIC_EXAMPLES if level >= start for line in lines]
+    body = """import unittest
 from ledger import Ledger
 
 class PublicTests(unittest.TestCase):
@@ -774,33 +791,11 @@ class PublicTests(unittest.TestCase):
         self.assertEqual(x.create("a", 10), 10)
         self.assertEqual(x.reserve("a", "r", 3), 7)
         self.assertEqual(x.release("r"), 10)
-
-    def test_added_operations(self):
-        x = Ledger()
-        x.create("a", 10)
-        level = LEVEL
-        if level >= 3:
-            self.assertEqual(x.batch([]), [])
-        if level >= 4:
-            e = {"op": "reserve", "args": ["a", "r", 2]}
-            self.assertEqual(x.apply("id", e), 8)
-            self.assertEqual(x.apply("id", e), 8)
-        if level >= 5:
-            self.assertEqual(x.cancel("r"), 10)
-        if level >= 6:
-            self.assertEqual(x.version("a"), 3)
-        if level >= 8:
-            s = x.snapshot()
-            self.assertEqual(x.snapshot(s), s)
-        if level >= 9:
-            self.assertEqual(x.restore(s), [])
-        if level >= 10:
-            x.create("b", 0)
-            self.assertEqual(x.transfer("a", "b", 2), [8, 2])
-
-if __name__ == "__main__":
-    unittest.main()
-'''.replace("LEVEL", str(level))
+"""
+    if added:
+        body += "\n    def test_added_operations(self):\n        x = Ledger()\n        x.create(\"a\", 10)\n"
+        body += "".join(f"        {line}\n" for line in added)
+    return body + "\nif __name__ == \"__main__\":\n    unittest.main()\n"
 
 
 def tree_hash(path):

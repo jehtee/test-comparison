@@ -20,10 +20,10 @@ from comparison.workboard import ArtifactBoardChannel
 SETUPS = REPO / 'results/setups.json'
 
 
-def selection(round_id, setups, smoke=False):
+def selection(round_id, setups, smoke=False, smoke_models=('TensorFold/Laguna-S-2.1-MLX-4bit',)):
     cells = []
     seed_base = 1810000 if smoke else 1910000
-    for model in (('TensorFold/Laguna-S-2.1-MLX-4bit',) if smoke else ELIGIBLE):
+    for model in (tuple(smoke_models) if smoke else ELIGIBLE):
         # Sponsor's resize ruling: pilot one run, scored round still three.
         for replicate in range(1, 2):
             for family in ('P', 'C'):
@@ -102,8 +102,9 @@ def grade(root, cell):
 
 class Pilot(Tuning):
     """Reuse the real monitored launcher, without running any tuning logic."""
-    def __init__(self, root, setups, smoke=False, site_root=ARTIFACTS):
+    def __init__(self, root, setups, smoke=False, site_root=ARTIFACTS, smoke_models=('TensorFold/Laguna-S-2.1-MLX-4bit',)):
         self.root, self.setups, self.smoke, self.site_root = Path(root), setups, smoke, Path(site_root)
+        self.smoke_models = tuple(smoke_models)
         self.journal = Journal(self.root / 'journal.jsonl')
         self.runner = Runner(self.journal)
         self.notifier = Notifier(self.journal, ArtifactBoardChannel(
@@ -114,7 +115,7 @@ class Pilot(Tuning):
         if any(self.root.iterdir()):
             raise TestFault('pilot artifact directory must be new or empty')
         dump(self.root / 'setups.json', self.setups)
-        cells = selection(self.root.name, self.setups, self.smoke)
+        cells = selection(self.root.name, self.setups, self.smoke, self.smoke_models)
         self.runner.enqueue(cells)
         for index, cell in enumerate(cells):
             prepare(self.root / f'trial-{index:04}', cell, self.setups[cell['model']]['setup'])
@@ -208,6 +209,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--artifacts', required=True, type=Path)
     parser.add_argument('--smoke', action='store_true')
+    parser.add_argument('--smoke-models', nargs='+', default=['TensorFold/Laguna-S-2.1-MLX-4bit'],
+                        help='models for --smoke (each runs P1 and C1)')
     parser.add_argument('--prepare-only', action='store_true')
     parser.add_argument('--prepared', action='store_true')
     args = parser.parse_args()
@@ -222,7 +225,7 @@ def main():
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise SystemExit('another runner holds the inference lock')
-        pilot = Pilot(root, setups, args.smoke)
+        pilot = Pilot(root, setups, args.smoke, smoke_models=args.smoke_models)
         if not args.prepared:
             pilot.initialize()
         if not args.prepare_only:
