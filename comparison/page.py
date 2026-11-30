@@ -8,14 +8,16 @@ Inputs, all optional except the gate record:
   ARTIFACTS/site-state.json              steps, sizes, extra gates, and per-step records:
       "tuning": {model: {"done": n, "total": n, "running": bool,
                          "setup": str|null, "note": str}}
-      "pilot" | "scored": {model: {"planning"|"coding": [run, run, run]}}
-          run = {"status": "pass"|"model_failure"|"test_fault"|"running"|"not_run",
-                 "score": int|null, "note": str}
+      "pilot" | "scored": {model: {"planning"|"coding": [cell, ...]}}
+          cell = {"status": "queued"|"running"|"pass"|"model_failure"|"test_fault",
+                  "note": "P<level> replicate <run>; ..."}   one per level and run (a 3 x 16 grid)
+          (a list of three {"status", "score", "note"} per-run records is also shown)
   ARTIFACTS/ops-status.json              {"now": str, "next": str, "updated": iso}
 """
 import datetime as dt
 import html
 import json
+import re
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
@@ -93,21 +95,64 @@ def _run_cell(run):
     return f"<td class={CSS.get(status, 'na')}>{body}</td>"
 
 
-def _family_cells(record, out):
-    cells = []
+SQ = {"pass": "ok", "model_failure": "bad", "test_fault": "warn", "running": "run"}
+CELL_RE = re.compile(r"([PC])(\d+) replicate (\d+)")
+
+
+def _grid(runs):
+    """A 3 x 16 grid (replicate x rung) of squares coloured by outcome, plus a one-line summary."""
+    grid, running = {}, None
+    for run in runs if isinstance(runs, list) else []:
+        m = CELL_RE.search(str(run.get("note", "")))
+        if not m:
+            continue
+        rung, rep = int(m.group(2)), int(m.group(3))
+        grid[(rep, rung)] = run.get("status", "queued")
+        if run.get("status") == "running":
+            running = (m.group(1), rung, rep)
+    if not grid:
+        return None, None, None
+    rows = []
+    for rep in (1, 2, 3):
+        sq = "".join(f"<i class='sq {SQ.get(grid.get((rep, r)), '')}' title='level {r}, run {rep}: "
+                     f"{LABEL.get(grid.get((rep, r), 'not_run'), grid.get((rep, r), 'not run'))}'></i>"
+                     for r in range(1, RUNGS + 1))
+        rows.append(f"<div class=gr>{sq}</div>")
+    finished = [v for v in grid.values() if v in ("pass", "model_failure", "test_fault")]
+    passed = sum(v == "pass" for v in grid.values())
+    summary = f"{len(finished)}/{len(grid)} done · {passed} passed"
+    reps = []
+    for rep in (1, 2, 3):
+        vals = [grid.get((rep, r)) for r in range(1, RUNGS + 1)]
+        if all(v in ("pass", "model_failure") for v in vals):
+            reps.append(sum(v == "pass" for v in vals))
+    if len(reps) == 3:
+        r = sorted(reps)
+        summary += f" · median {r[1]}/{RUNGS}, spread {r[2] - r[0]}"
+    return "".join(rows), summary, running
+
+
+def _family_cells(record, out, n_families=len(FAMILIES)):
+    cells, running = [], None
     for key, _ in FAMILIES:
+        if out:
+            cells.append("<td class=skip></td>")
+            continue
+        html_grid, summary, run = _grid((record or {}).get(key))
+        if run:
+            running = (key,) + run
         runs = (record or {}).get(key) or []
-        for i in range(3):
-            run = runs[i] if i < len(runs) else {}
-            cells.append("<td class=skip></td>" if out else _run_cell(run))
-        scores = [r.get("score") for r in runs
-                  if r.get("score") is not None and r.get("status") in ("pass", "model_failure")]
-        if out or len(scores) < 3:
-            cells.append("<td class=score></td>")
+        if html_grid is None and runs:  # per-replicate records: one score per run
+            lines = "".join(f"<div class=note>run {i}: {_e(r.get('score', '–'))}/{RUNGS} · "
+                            f"{_e(LABEL.get(r.get('status'), r.get('status')))}"
+                            + (f" · {_e(str(r['note'])[:90])}" if r.get("note") else "") + "</div>"
+                            for i, r in enumerate(runs[:3], 1))
+            cells.append(f"<td>{lines}</td>")
+        elif html_grid is None:
+            cells.append("<td class=na><b>not run</b></td>")
         else:
-            s = sorted(scores)
-            cells.append(f"<td class=score><b>{s[1]}</b><div class=note>spread {s[2]-s[0]}</div></td>")
-    return cells
+            cells.append(f"<td class='fam{' runcell' if run else ''}'>{html_grid}<div class=note>{_e(summary)}</div></td>")
+    return cells, running
 
 
 def _tuning_cell(t, out):
@@ -186,13 +231,17 @@ def render():
            ".note{color:var(--mut);font-size:12px}.ok{background:var(--ok)}.bad{background:var(--bad)}",
            ".warn{background:var(--warn)}.run{background:var(--run)}.na{background:var(--na);color:var(--mut)}",
            ".skip{background:repeating-linear-gradient(45deg,var(--na),var(--na) 4px,var(--bg) 4px,var(--bg) 8px)}",
+           ".sq{display:inline-block;width:9px;height:9px;margin:1px;border-radius:2px;background:var(--line);vertical-align:middle}"
+           ".sq.ok{background:#34a853}.sq.bad{background:#d93025}.sq.warn{background:#f29900}"
+           ".sq.run{background:#1a73e8;outline:2px solid #1a73e8;outline-offset:1px}.gr{white-space:nowrap;line-height:0}"
+           "td.fam{min-width:186px}td.runcell{background:var(--run)}tr.active td.name{box-shadow:inset 4px 0 #1a73e8}"
            ".out td.name{color:var(--mut)}.score{text-align:center}.sep td{border:0;padding:10px 0 4px;font-weight:600}",
            "</style><body>",
            "<h1>Model comparison</h1>",
            f"<p class=facts>Updated {_e(updated)}. Reload to refresh. Local models on Adlerbot through Hermes; "
            "Sonnet and Terra are reference only, not ranked.</p>",
            "<div class=status>",
-           f"<div><b>Running now:</b> {_e(now)}</div>",
+           "<div><b>Running now:</b> @@NOW@@</div>",
            f"<div><b>Last finished:</b> {_e(last[0]) + ' (' + _e(_when(last[1].get('when'))) + ')' if last else '—'}"
            + (f" — {_e(last[1]['note'])}" if last and last[1].get('note') and last[0] != 'design' else "") + "</div>",
            f"<div><b>Next:</b> {_e(nxt)}</div></div>",
@@ -204,12 +253,11 @@ def render():
         out.append(f"<span class='{css}'>{mark}{_e(name)}</span>")
     out.append("</div>")
 
-    head1 = ["<th rowspan=2>Model</th><th rowspan=2>Gate</th><th rowspan=2>Tuning</th>"]
-    head2 = []
-    for _, title in FAMILIES:
-        head1.append(f"<th colspan=4>{title} (scored round, rungs passed of {RUNGS})</th>")
-        head2 += ["<th>run 1</th><th>run 2</th><th>run 3</th><th>median</th>"]
+    head1 = ["<th rowspan=2>Model</th><th rowspan=2>Gate</th><th rowspan=2>Tuning</th>",
+             "<th colspan=2>Pilot</th><th colspan=2>Scored round</th>"]
+    head2 = [f"<th>{t}</th>" for _, t in FAMILIES] * 2
     out += ["<div class=wrap><table>", "<tr>" + "".join(head1) + "</tr>", "<tr>" + "".join(head2) + "</tr>"]
+    active = None
 
     rows_in, rows_out = [], []
     for short, full in MODELS:
@@ -227,25 +275,41 @@ def render():
                + (f"<div class=note>Setup: {_e(st)}</div>" if st else "") + "</td>",
                f"<td class={gate_css}>{gate_body}</td>",
                _tuning_cell(tuning.get(full), out_model)]
-        row += _family_cells(scored.get(full), out_model)
-        (rows_out if out_model else rows_in).append(
-            f"<tr class={'out' if out_model else 'in'}>" + "".join(row) + "</tr>")
+        busy = False
+        for step_name, records in (("Pilot", pilot), ("Scored round", scored)):
+            cells, run = _family_cells(records.get(full), out_model)
+            row += cells
+            if run:
+                busy, active = True, (step_name, short) + run
+        css = "out" if out_model else "in active" if busy else "in"
+        (rows_out if out_model else rows_in).append(f"<tr class='{css}'>" + "".join(row) + "</tr>")
     out += rows_in
     if rows_out:
-        out.append("<tr class=sep><td colspan=11>Out at the gate</td></tr>")
+        out.append("<tr class=sep><td colspan=7>Out at the gate</td></tr>")
         out += rows_out
-    out.append("<tr class=sep><td colspan=11>Reference models (not ranked)</td></tr>")
+    out.append("<tr class=sep><td colspan=7>Reference models (not ranked)</td></tr>")
     for short, full in CONTROLS:
         row = [f"<td class=name><b>{_e(short)}</b><div class=note>{_e(full)}</div></td>",
                "<td class=na><b>n/a</b><div class=note>not gated</div></td>",
-               "<td class=na><b>n/a</b><div class=note>default setup</div></td>"]
-        row += _family_cells(scored.get(full), False)
+               "<td class=na><b>n/a</b><div class=note>default setup</div></td>",
+               "<td class=na><b>n/a</b></td>", "<td class=na><b>n/a</b></td>"]
+        cells, run = _family_cells(scored.get(full), False)
+        row += cells
+        if run:
+            active = ("Scored round", short) + run
         out.append("<tr>" + "".join(row) + "</tr>")
     out += ["</table></div>",
-            "<p class=facts>Each run cell: rungs passed out of 16 and its outcome. "
+            "<p class=facts>Each grid: one square per difficulty level (1 to 16, left to right), one row per run (3 runs). "
+            "<i class='sq ok'></i> passed <i class='sq bad'></i> failed <i class='sq warn'></i> test fault "
+            "<i class='sq run'></i> running now <i class='sq'></i> not run yet. "
             "Median is of three runs; a gap between two models counts only if it is larger than both spreads. "
             "A test fault never counts against a model; it is fixed and rerun.</p>"]
-    return "\n".join(out)
+    if active:
+        step_name, short, fam, _letter, rung, rep = active
+        since = _when((state.get("now") or {}).get("since"))
+        now = (f"{step_name}: {short}, {fam} level {rung} of {RUNGS}, run {rep} of 3"
+               + (f" (step running since {since})" if since else ""))
+    return "\n".join(out).replace("@@NOW@@", _e(now))
 
 
 def main():
