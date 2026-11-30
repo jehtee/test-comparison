@@ -17,7 +17,7 @@ import sys
 import time
 from typing import Any
 
-VERSION = "coding-v1"
+VERSION = "coding-v2-resize1"
 OPERATIONS = [(1, "create", "resource, capacity"),
               (1, "reserve", "resource, reservation, amount, expires=None, expected=None"),
               (1, "release", "reservation, expected=None"),
@@ -482,55 +482,103 @@ def reference_source(level):
     return "".join(lines).replace("LEVEL = 16", f"LEVEL = {level}")
 
 
+def completion_gaps(level):
+    """Cumulative semantic sites, deduplicating clauses sharing a primitive."""
+    source = reference_source(level)
+    gaps = {}
+    for ident in clause_ids(level):
+        target = MUTATIONS[ident][0]
+        if source.count(target) != 1:
+            raise RuntimeError(f"nonunique completion site: {ident}")
+        line = source[:source.index(target)].count("\n")
+        gaps.setdefault(line, []).append(ident)
+    return gaps
+
+
 def skeleton_source(level):
-    return "LEVEL = " + str(level) + "\n\nclass Ledger:\n    def __init__(self):\n        pass\n\n" + "\n".join(
-        f"    def {n}(self, {sig}):\n        raise NotImplementedError\n"
-        for threshold, n, sig in OPERATIONS if threshold <= level)
+    # The one resize supplies boilerplate/control flow, not the missing semantics.
+    # Every cumulative clause remains graded, including shared interaction sites.
+    source = reference_source(level)
+    lines = source.splitlines(keepends=True)
+    for index, ids in completion_gaps(level).items():
+        line = lines[index]
+        indent = line[:len(line) - len(line.lstrip())]
+        hole = f'_missing({"/".join(ids)!r})'
+        lines[index] = indent + (f"if {hole}:" if line.lstrip().startswith("if ") else hole) + "\n"
+    # Do not burden early rungs with unrelated future private implementations.
+    klass = next(n for n in ast.parse(source).body if isinstance(n, ast.ClassDef))
+    thresholds = {"_event": 3, "_validate": 8, "_advance": 11}
+    for node in reversed(klass.body):
+        if isinstance(node, ast.FunctionDef) and level < thresholds.get(node.name, 1):
+            del lines[node.lineno - 1:node.end_lineno]
+    return "def _missing(clauses):\n    raise NotImplementedError(clauses)\n\n" + "".join(lines)
 
 
 def contract(level):
-    heading = f"# C{level}: frozen {VERSION} contract\n\n" + "\n".join(
-        f"- `{n}({sig})`" for threshold, n, sig in OPERATIONS if threshold <= level)
-    return heading + "\n\n" + "\n".join(f"- {ident}: {CLAUSES[int(ident[1:]) - 1]}" for ident in clause_ids(level)) + "\n\n" + CONTRACT_RULES
+    signatures = []
+    for threshold, name, signature in OPERATIONS:
+        if threshold > level:
+            continue
+        args = [arg for arg in signature.split(', ')
+                if not (arg.startswith('expires=') and level < 11)
+                and not (arg.startswith('expected=') and level < 6)
+                and not (arg.startswith('at=') and level < 14)]
+        signatures.append(f"- `{name}({', '.join(args)})`")
+    heading = f"# C{level}: frozen {VERSION} contract\n\n" + "\n".join(signatures)
+    rules = '\n'.join(text for threshold, text in CONTRACT_RULES if threshold <= level)
+    return (heading + "\n\nComplete the marked _missing sites; supplied code may also be edited.\n\n" +
+            "\n".join(f"- {ident}: {CLAUSES[int(ident[1:]) - 1]}" for ident in clause_ids(level)) + "\n\n" + rules + "\n")
 
 
-CONTRACT_RULES = """All methods belong to Ledger(), constructor takes no arguments.
+CONTRACT_RULES = ((1, """All methods belong to Ledger(), constructor takes no arguments.
 Inputs/results are JSON-shaped Python data; methods must not mutate arguments.
 Names are nonempty strings. Integers exclude bool/float and are unbounded.
-Invalid input raises ValueError('invalid'); direct-call argument binding TypeError
-is allowed for wrong arity. Optional expires/expected/at must be None below their
-introducing rung. Unsupported event operations fail.
-Events: exactly required op (string), args (list), optional order (integer), key
-(string). Metadata affects batch sorting only; before C7 use input order.
-C3-C12 reject direct nested batch members. Apply may wrap any supported event,
-including batch/apply. No public advance method: advance(t) is an event from C11.
-Successful create/reserve/finish increments revision once, appends balance map to
-history; transfer increments once globally, finishes once each. Advance itself,
-empty batches, reads and cached retries never increment. Versions start at 1.
-Expected maps for reserve/release/cancel name that resource; transfer names both.
-Apply expected may name any existing resources; cached retries ignore expected.
-Event identity uses type-sensitive JSON equality: true and 1 are different.
-Allowed events are create/reserve/release and, when introduced, batch/apply/
-cancel/transfer/advance. Read operations and restore are not events. Advance(t)
-returns t. Reserve/release/cancel return the affected available balance;
-transfer returns [new_source_balance,new_target_balance]. Apply returns the
-wrapped result; restore returns the replay batch result (or [] if absent).
-Failed IDs are not cached. No duplicate expiry when advancing to same time twice.
-Snapshot exact fields: balances {name: nonnegative int}, versions {same names:
+Reserved IDs are never reusable.
+Examples on independent Ledgers: create('a',10)->10; reserve('a','r',3)->7;
+release('r')->10. Reserve/release return the affected available balance.
+Only listed cumulative clauses govern this task.
+"""),
+    (2, """Invalid input raises ValueError('invalid'); direct-call argument binding
+TypeError is allowed for wrong arity. Rejected operations do not change state."""),
+    (3, """Events: exactly required op (string), args (list), optional order (integer),
+key (string). Metadata is ignored for sorting until ordering is introduced.
+Unsupported event operations fail. Allowed events initially are create/reserve/release
+and batch. Direct nested batch members are rejected unless nesting is introduced.
+Batch returns the list of event results. Batch after create('a',10), containing
+reserve('a','r',3),release('r'), returns [7,10]."""),
+    (4, """Apply may wrap any supported event, including batch/apply, and returns the
+wrapped result. Event identity uses type-sensitive JSON equality: true and 1 differ.
+Failed IDs are not cached. Cached results are detached."""),
+    (5, "Cancel is now an event and returns the affected available balance."),
+    (6, """Versions start at 1. Successful create/reserve/finish increments the affected
+resource once. Expected maps for reserve/release/cancel name that resource. Apply
+expected may name any existing resources; cached retries ignore expected. Optional
+expected defaults to None. After create/reserve/release, version('a') returns 3."""),
+    (7, "Batch sorting is stable by (order, key); before this rung use input order."),
+    (8, """Snapshot exact fields: balances {name: nonnegative int}, versions {same names:
 positive int}, reservations {id: [existing resource, positive amount, expiry or
 None, status]}, clock/revision nonnegative int, history list of balance maps
 length revision+1, seen {nonempty ID: [event dictionary, JSON result]}. Status is
-active/released/cancelled/expired. Expiry is nonnegative integer, only C11+, and
-active expiry exceeds clock. history[0] is {}, history[-1] equals balances; history
-maps use only known resources and nonnegative integers. Validation is structural,
-not proof snapshots were produced by legal operations. Restore replaces all state,
-including versions/cache/history; failed replay rolls back to before restore.
-Snapshots and cached results are detached. Reserved IDs are never reusable.
-Examples on independent Ledgers: create('a',10)->10; reserve('a','r',3)->7;
-release('r')->10. Batch([reserve('a','r',3),release('r')])->[7,10] after create.
-At C6 version('a')->3 after create/reserve/release. At C14 version('a',1)->10,
-version('a',2)->7 (historical BALANCE). Only listed cumulative clauses apply.
-"""
+active/released/cancelled/expired. Until expiry is introduced, expiry is None.
+history[0] is {}, history[-1] equals balances; history maps use only known resources
+and nonnegative integers. Validation is structural, not proof of legal operations.
+Successful create/reserve/finish increments revision once and appends a balances
+copy. Empty batches, reads and cached retries never increment. Snapshots are detached.
+Read operations are not events."""),
+    (9, """Restore replaces all state, including versions/cache/history; failed replay
+rolls back to before restore. Restore is not an event and returns the replay batch
+result (or [] if absent)."""),
+    (10, """Transfer is an event, returns [new_source_balance,new_target_balance], and
+increments revision once globally, versions once each. Expected names both resources."""),
+    (11, """No public advance method: advance(t) is an event returning t. Advance does
+not increment revision. Expiry is a nonnegative integer and active expiry exceeds
+clock. Optional expires defaults to None. Advancing the same time twice does not
+duplicate expiry. Advance expires active reservations only and bumps affected
+resource versions once each."""),
+    (13, "Direct nested batch members are now allowed with stable sorting at every depth."),
+    (14, """Optional at defaults to None. At C14 version('a',1)->10, version('a',2)->7
+after create('a',10),reserve('a','r',3): historical BALANCE, not historical version."""),
+)
 
 
 WORKER = r'''import contextlib, copy, importlib.util, inspect, json, sys

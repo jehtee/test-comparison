@@ -21,10 +21,10 @@ class PlanningTests(unittest.TestCase):
         self.root = Path(self.temp.name)
 
     def test_exact_ladder_and_frozen_policies(self):
-        counts = [(4, 2, 12), (6, 2, 16), (8, 3, 20), (10, 3, 24),
-                  (12, 3, 28), (14, 3, 32), (16, 4, 36), (18, 4, 40),
-                  (20, 4, 44), (22, 4, 48), (24, 4, 52), (25, 4, 56),
-                  (26, 4, 60), (28, 4, 64), (30, 4, 68), (32, 4, 72)]
+        counts = [(2, 2, 8), (3, 2, 10), (4, 2, 12), (4, 2, 12),
+                  (4, 2, 12), (4, 2, 12), (6, 2, 16), (6, 2, 16),
+                  (6, 2, 16), (6, 2, 16), (6, 2, 16), (8, 2, 20),
+                  (8, 2, 20), (8, 2, 20), (8, 2, 20), (8, 2, 20)]
         previous = set()
         for level, expected in enumerate(counts, 1):
             f, w, a = p.generate(level)

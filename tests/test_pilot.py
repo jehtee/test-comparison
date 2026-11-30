@@ -26,11 +26,13 @@ class PilotTests(unittest.TestCase):
     def test_smoke_uses_same_path_with_disjoint_pilot_seeds(self):
         full = selection('pilot', self.setups)
         smoke = selection('pilot', self.setups, True)
-        self.assertEqual(len(full), 6 * 3 * 2 * 16)
+        self.assertEqual(len(full), 6 * 2 * 16)
         self.assertEqual(len(smoke), 2)
         self.assertTrue({c['seed'] for c in full}.isdisjoint(c['seed'] for c in smoke))
         self.assertEqual([(c['model'], c['family'], c['level']) for c in smoke],
-                         [('inkling-2-mini', 'P', 1), ('inkling-2-mini', 'C', 1)])
+                         [('TensorFold/Laguna-S-2.1-MLX-4bit', 'P', 1),
+                          ('TensorFold/Laguna-S-2.1-MLX-4bit', 'C', 1)])
+        self.assertTrue(all(c['seed'] > 1800000 for c in smoke + full))
         self.assertNotIn(1701, [c['seed'] for c in full])
         self.assertNotIn(23017, [c['seed'] for c in full])
         self.assertIs(Pilot.launch, Tuning.launch)
@@ -107,10 +109,11 @@ class PilotTests(unittest.TestCase):
                 self.assertEqual(command[1], 'comparison.runtime')
                 return Tuning.launch(pilot, [sys.executable, '-c', script, str(trial)], trial, route, attempt)
             with patch('comparison.pilot.controller') as control, patch('comparison.pilot.telemetry',
-                    return_value={'pid': None, 'engine': 'ollama'}), patch.object(pilot, 'launch', side_effect=launch):
+                    return_value={'pid': '42', 'engine': 'mlx'}), patch.object(pilot, 'launch', side_effect=launch):
                 pilot.execute()
             self.assertTrue(all(c['outcome'] == 'pass' for c in pilot.runner.state()['cells'].values()))
-            self.assertEqual(control.call_args_list[0].args[2:], ('switch', '--engine', 'ollama', 'inkling-2-mini'))
+            self.assertEqual(control.call_args_list[0].args[2:],
+                             ('switch', '--engine', 'mlx', 'TensorFold/Laguna-S-2.1-MLX-4bit'))
             kinds = [e['kind'] for e in pilot.journal.read()]
             self.assertEqual(kinds.count('watchdog_policy'), 2)
             self.assertEqual(kinds.count('actor'), 2)

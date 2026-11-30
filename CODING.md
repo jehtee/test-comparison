@@ -1,8 +1,15 @@
 # C: synthetic event-ledger build and checker
 
-`comparison/coding.py` implements `coding-v1`, the DESIGN.md §2 C ladder and
+`comparison/coding.py` implements `coding-v2-resize1`, the DESIGN.md §2 C ladder and
 C-specific §3 build/check gate. Python standard library only. This command does
 not call any model, inference host, reference agent, pilot, tuning or scoring job.
+
+The one authorized resize supplies implementation scaffolding with cumulative
+`_missing` semantic sites (6 at C1 through 28 at C16), instead of blank public
+methods. Each task is independent. All original operations, cumulative clauses,
+oracle cases and clause-specific broken solutions remain. Contracts are scoped
+to the current rung; later optional parameters appear only when introduced.
+See results/ladder-resize-20261130.md for inputs and projection assumptions.
 
 ## Build/check gate
 

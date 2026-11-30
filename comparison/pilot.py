@@ -22,9 +22,10 @@ SETUPS = REPO / 'results/setups.json'
 
 def selection(round_id, setups, smoke=False):
     cells = []
-    seed_base = 810000 if smoke else 910000
-    for model in (('inkling-2-mini',) if smoke else ELIGIBLE):
-        for replicate in range(1, 2 if smoke else 4):
+    seed_base = 1810000 if smoke else 1910000
+    for model in (('TensorFold/Laguna-S-2.1-MLX-4bit',) if smoke else ELIGIBLE):
+        # Sponsor's resize ruling: pilot one run, scored round still three.
+        for replicate in range(1, 2):
             for family in ('P', 'C'):
                 for level in range(1, 2 if smoke else 17):
                     cell_id = f'{round_id}:{model}:{family}{level}:{replicate}'
@@ -130,7 +131,7 @@ class Pilot(Tuning):
                 note=f"{cell['family']}{cell['level']} replicate {cell['replicate']}; seed {cell['seed']}",
                 attempt_id=cell['attempt_id']))
         label = 'Pilot smoke' if self.smoke else 'Pilot'
-        model = self.current['model'] if self.current else ('inkling-2-mini' if self.smoke else 'all six subjects')
+        model = self.current['model'] if self.current else ('TensorFold/Laguna-S-2.1-MLX-4bit' if self.smoke else 'all six subjects')
         update_site('pilot', status, label + ': ' + status, model=model,
             journal=self.journal.path, pilot=records, root=self.site_root,
             next_job='sponsor review of smoke before full pilot' if self.smoke else 'sponsor calibration review')

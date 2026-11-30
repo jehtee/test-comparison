@@ -3,6 +3,7 @@ import copy
 import inspect
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import tempfile
@@ -47,6 +48,26 @@ class CodingTests(unittest.TestCase):
             for name in names:
                 self.assertEqual(inspect.signature(getattr(type(reference), name)),
                                  inspect.signature(getattr(ns["Ledger"], name)))
+
+    def test_low_contracts_do_not_name_later_operations(self):
+        forbidden = r'\b(batch|apply|cancel|transfer|advance|restore|snapshot|history|version)\b'
+        for level in (1, 2):
+            with self.subTest(level=level):
+                self.assertIsNone(re.search(forbidden, c.contract(level), re.I))
+        self.assertNotIn("ValueError('invalid')", c.contract(1))
+        self.assertIn("ValueError('invalid')", c.contract(2))
+
+    def test_resize_completion_sites_cover_cumulative_clauses(self):
+        previous = set()
+        for level in range(1, 17):
+            gaps = c.completion_gaps(level)
+            ids = {ident for group in gaps.values() for ident in group}
+            self.assertEqual(ids, set(c.clause_ids(level)))
+            self.assertTrue(previous <= ids)
+            self.assertGreaterEqual(len(gaps), 6)
+            self.assertLess(len(gaps), len(c.reference_source(level).splitlines()))
+            compile(c.skeleton_source(level), 'ledger.py', 'exec')
+            previous = ids
 
     def test_snapshot_baseline_and_copy(self):
         x = self.reference()

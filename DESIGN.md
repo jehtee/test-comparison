@@ -58,24 +58,25 @@ it. This intentionally measures tool-restricted planning, not solver-building.
 
 | Level | Jobs / workers / slots | Required interactions (cumulative) |
 | --- | --- | --- |
-| P1 | 4 / 2 / 12 | durations, precedence, worker eligibility |
-| P2 | 6 / 2 / 16 | more interacting precedence chains |
-| P3 | 8 / 3 / 20 | availability windows |
-| P4 | 10 / 3 / 24 | shared-resource capacity |
-| P5 | 12 / 3 / 28 | release times |
-| P6 | 14 / 3 / 32 | deadlines |
-| P7 | 16 / 4 / 36 | conditional job selection |
-| P8 | 18 / 4 / 40 | cross-job exclusions |
-| P9 | 20 / 4 / 44 | stated cost ceiling |
-| P10 | 22 / 4 / 48 | tighter window/resource coupling |
-| P11 | 24 / 4 / 52 | denser prerequisite coupling |
-| P12 | 25 / 4 / 56 | more conditional/exclusion interactions |
-| P13 | 26 / 4 / 60 | tighter cost/window coupling |
-| P14 | 28 / 4 / 64 | dense mixed constraints |
-| P15 | 30 / 4 / 68 | less slack in mixed constraints |
-| P16 | 32 / 4 / 72 | compact upper anchor: tightly coupled constraints |
+| P1 | 2 / 2 / 8 | durations, precedence, worker eligibility |
+| P2 | 3 / 2 / 10 | more interacting precedence chains |
+| P3 | 4 / 2 / 12 | availability windows |
+| P4 | 4 / 2 / 12 | shared-resource capacity |
+| P5 | 4 / 2 / 12 | release times |
+| P6 | 4 / 2 / 12 | deadlines |
+| P7 | 6 / 2 / 16 | conditional job selection |
+| P8 | 6 / 2 / 16 | cross-job exclusions |
+| P9 | 6 / 2 / 16 | stated cost ceiling |
+| P10 | 6 / 2 / 16 | tighter window/resource coupling |
+| P11 | 6 / 2 / 16 | denser prerequisite coupling |
+| P12 | 8 / 2 / 20 | more conditional/exclusion interactions |
+| P13 | 8 / 2 / 20 | tighter cost/window coupling |
+| P14 | 8 / 2 / 20 | dense mixed constraints |
+| P15 | 8 / 2 / 20 | less slack in mixed constraints |
+| P16 | 8 / 2 / 20 | compact upper anchor: tightly coupled constraints |
 
-The working hypothesis is that subjects separate at 12–30 jobs, not hundreds.
+The one authorized resize reduces the range to 2–8 jobs; fresh-pilot separation
+is unproven. See results/ladder-resize-20261130.md for the measured projection.
 Freeze numeric densities and slack per rung; counts alone are not difficulty.
 P16 must exceed the best local subject in the pilot without bulk expansion.
 
@@ -94,7 +95,11 @@ Input: a small Python package skeleton, a precise API contract, examples, and
 public tests. Output: working package code. The package processes synthetic
 resource reservations; no network, database, real organizations, or dependencies
 outside the pinned local environment are required. Each level starts from its
-own skeleton, not the model's previous answer.
+own skeleton, not the model's previous answer. The one authorized resize supplies
+control flow and boilerplate with cumulative semantic completion sites: 6, 8, 10,
+12, 14, 16, 18, 20, 22, 24, 26, 26, 26, 27, 28, 28 sites at C1–C16.
+All original cumulative clauses and their interaction checks remain in order.
+Contracts include only rules introduced at or below the current rung.
 
 | Level | Public operations / contract clauses | Required interactions (cumulative) |
 | --- | --- | --- |
