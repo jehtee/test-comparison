@@ -24,13 +24,30 @@ def dump(path, value):
     Path(path).write_text(json.dumps(value, indent=2, allow_nan=False) + '\n')
 
 
-def controller(root, label, *arguments):
+SWITCH_PATIENCE = 900  # seconds to keep checking after inferctl switch gives up (large cold loads)
+
+
+def controller(root, label, *arguments, patience=SWITCH_PATIENCE, poll=30, sleep=time.sleep):
     result = subprocess.run([*CONTROLLER, *arguments], text=True, stdout=subprocess.PIPE,
                             stderr=subprocess.STDOUT, timeout=900, close_fds=True)
-    (root / (label + '.txt')).write_text(result.stdout)
+    output = result.stdout
+    if result.returncode and arguments[0] == 'switch':
+        # A cold load can outlast inferctl's own wait. Keep asking whether the requested
+        # model now serves before calling it a fault (LESSONS.md: model switch timeouts).
+        model = arguments[-1]
+        for _ in range(max(1, patience // poll)):
+            sleep(poll)
+            check = subprocess.run([*CONTROLLER, 'verify', '--model', model], text=True,
+                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=120,
+                                   close_fds=True)
+            output += f'verify after switch timeout: exit {check.returncode}: {check.stdout.strip()}\n'
+            if check.returncode == 0:
+                result = check
+                break
+    (root / (label + '.txt')).write_text(output)
     if result.returncode:
         raise RuntimeError(f'inferctl {arguments[0]} failed; see {root / (label + ".txt")}')
-    return result.stdout
+    return output
 
 
 def identity(text):

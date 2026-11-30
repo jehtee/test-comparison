@@ -9,6 +9,7 @@ What failed while building and running this test, why, and what works. Read this
 - **Some responses have no usage field.** Fall back to the live streamed count, label usage_source as streamed, and use the same fallback for the next request's remaining ceiling. Never treat missing usage as the model's fault.
 - **Model type support varies by engine.** MLX can't load qwen4_exp (Qwen3.8-Flash-Next); Ollama can. Check the load log before blaming the model.
 - **gpt-oss Harmony tool syntax isn't parsed** by the host engine; it arrives as plain text. The owner removed gpt-oss from the test.
+- **A cold model switch can outlast `inferctl switch`'s own wait.** Large MLX loads after an Ollama model timed out with "model server unreachable". Keep checking `inferctl verify --model` for up to 15 minutes before calling it a test fault (`comparison/gates.py` controller).
 - **Tool-call format failures belong to the model** when the same parser accepted an earlier call from it in the same job (Devstral). Evidence the engine never exposes, such as raw pre-parser tokens, can't decide a ruling, so don't wait for it.
 - **inferctl reports the true loaded model**; `hermes status` can be stale. Ollama gives no process ID, so check identity by model and engine.
 
