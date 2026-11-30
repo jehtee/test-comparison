@@ -14,6 +14,8 @@ What failed while building and running this test, why, and what works. Read this
 
 ## Runner design
 
+- Don't mock `subprocess.run` on an imported shared module to suppress page rendering: it also mocks real coding calibration and corrupts its evidence. Mock the renderer boundary, or render normally.
+
 - **Stall detection: one fixed no-progress window** (300 s) across simple signals: stream bytes, worker log growth, worker and child CPU time, workspace writes. Calibrated per-phase windows built from millisecond baselines killed running tool calls; that cost four rounds of fixes.
 - **A fault in one trial must never stop the run.** Record it, move on, retry it once at the end. The same goes for a failed holdout, which marks that model's tuning inconclusive. Halting everything breaks criterion 9 and turns every new fault into a paid fix turn.
 - **The generation ceiling is fixed** at 100k tokens and enforced while streaming. A ceiling that depends on usage figures fails whenever usage is missing.

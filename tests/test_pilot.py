@@ -1,0 +1,106 @@
+import json
+from pathlib import Path
+import shutil
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from comparison import coding, planning
+from comparison.pilot import Pilot, SETUPS, grade, prepare, selection
+from comparison.tuning import ELIGIBLE, Tuning, dump
+
+
+class PilotTests(unittest.TestCase):
+    def setUp(self):
+        self.setups = json.loads(SETUPS.read_text())
+
+    def test_six_reviewed_setups(self):
+        self.assertEqual(set(self.setups), set(ELIGIBLE))
+        self.assertEqual(sum(v['status'] == 'inconclusive' for v in self.setups.values()), 2)
+        for row in self.setups.values():
+            self.assertGreaterEqual(row['tokens_per_second'], 15)
+            self.assertEqual(set(row['setup']), {'context', 'thinking', 'sampling', 'session', 'subagents'})
+            self.assertEqual(row['tuning_run_id'], 'tuning-20261130T033740-streamed-usage')
+
+    def test_smoke_is_subset_of_same_pilot_queue(self):
+        full = selection('pilot', self.setups)
+        smoke = selection('pilot', self.setups, True)
+        self.assertEqual(len(full), 6 * 3 * 2 * 16)
+        self.assertEqual(len(smoke), 2)
+        self.assertTrue(all(c in full for c in smoke))
+        self.assertEqual([(c['model'], c['family'], c['level']) for c in smoke],
+                         [('inkling-2-mini', 'P', 1), ('inkling-2-mini', 'C', 1)])
+        self.assertNotIn(1701, [c['seed'] for c in full])
+        self.assertNotIn(23017, [c['seed'] for c in full])
+        self.assertIs(Pilot.launch, Tuning.launch)
+
+    def measured(self, root):
+        dump(root / 'worker-result.json', {'status': 'completed', 'samples': [{'streamed_tokens': 3}]})
+
+    def test_real_checks_accept_reference_reject_bad_output(self):
+        with tempfile.TemporaryDirectory() as folder:
+            for index, cell in enumerate(selection('test', self.setups, True)):
+                root = Path(folder) / str(index)
+                prepare(root, cell, self.setups[cell['model']]['setup'])
+                (root / 'collected').mkdir()
+                self.measured(root)
+                if cell['family'] == 'P':
+                    witness = json.loads((root / 'validation.json').read_text())['witness']
+                    dump(root / 'collected/plan.json', witness)
+                else:
+                    shutil.copyfile(root / 'bundle/reference/ledger.py', root / 'collected/ledger.py')
+                result = grade(root, cell)
+                self.assertEqual(result['status'], 'pass', result)
+                self.assertEqual(result['aggregate_tokens'], 3)
+                self.assertEqual(result['usage_source'], 'streamed')
+                if cell['family'] == 'P':
+                    dump(root / 'collected/plan.json', {})
+                else:
+                    shutil.copyfile(root / 'bundle/start/ledger.py', root / 'collected/ledger.py')
+                self.assertEqual(grade(root, cell)['status'], 'model_failure')
+
+    def test_smoke_runs_shared_watchdog_and_journal(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder) / 'run'
+            pilot = Pilot(root, self.setups, True, Path(folder) / 'site')
+            pilot.initialize()
+            self.assertEqual([c['state'] for c in pilot.runner.state()['cells'].values()], ['queued', 'queued'])
+            script = (
+                "import json,pathlib,shutil,sys; p=pathlib.Path(sys.argv[1]); "
+                "c=json.loads((p/'config.json').read_text()); (p/'collected').mkdir(); "
+                "shutil.copyfile(p/'bundle/reference/ledger.py',p/'collected/ledger.py') if c['family']=='C' else "
+                "(p/'collected/plan.json').write_text(json.dumps(json.loads((p/'validation.json').read_text())['witness'])); "
+                "(p/'worker-result.json').write_text(json.dumps({'status':'completed','samples':[{'tokens':3}]}))"
+            )
+            def launch(command, trial, route, attempt):
+                self.assertEqual(command[1], 'comparison.runtime')
+                return Tuning.launch(pilot, [sys.executable, '-c', script, str(trial)], trial, route, attempt)
+            with patch('comparison.pilot.controller') as control, patch('comparison.pilot.telemetry',
+                    return_value={'pid': None, 'engine': 'ollama'}), patch.object(pilot, 'launch', side_effect=launch):
+                pilot.execute()
+            self.assertTrue(all(c['outcome'] == 'pass' for c in pilot.runner.state()['cells'].values()))
+            self.assertEqual(control.call_args_list[0].args[2:], ('switch', '--engine', 'ollama', 'inkling-2-mini'))
+            kinds = [e['kind'] for e in pilot.journal.read()]
+            self.assertEqual(kinds.count('watchdog_policy'), 2)
+            self.assertEqual(kinds.count('actor'), 2)
+            self.assertEqual(kinds.count('provisional'), 2)
+            state = json.loads((Path(folder) / 'site/site-state.json').read_text())
+            self.assertEqual(state['steps']['pilot']['status'], 'provisional complete')
+            with self.assertRaisesRegex(Exception, 'already started'):
+                pilot.execute()
+
+    def test_one_fault_does_not_skip_other_family(self):
+        with tempfile.TemporaryDirectory() as folder:
+            pilot = Pilot(Path(folder) / 'run', self.setups, True, Path(folder) / 'site')
+            pilot.initialize()
+            with patch('comparison.pilot.controller', side_effect=RuntimeError('route unavailable')) as load:
+                pilot.execute()
+            self.assertEqual(load.call_count, 2)
+            self.assertTrue(all(c['outcome'] == 'test_fault' for c in pilot.runner.state()['cells'].values()))
+            state = json.loads((Path(folder) / 'site/site-state.json').read_text())
+            self.assertEqual(state['steps']['pilot']['status'], 'blocked')
+
+
+if __name__ == '__main__':
+    unittest.main()
