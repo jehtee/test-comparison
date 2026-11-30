@@ -2,10 +2,9 @@
 
 The entry gate is final. A manifest supplies the six admitted routes, explicit
 constructor options and direct-probe mappings.
-Unsupported dimensions remain unchanged and are disclosed. A null hard_limit
-preserves the installed runtime default for each cell's first completed trial;
-subsequent generation ceilings are four times that subject's completed usage.
-Generation is not a search dimension. Ceiling hits require sponsor review.
+Unsupported dimensions remain unchanged and are disclosed. Every trial has a
+fixed 100,000 completion-token ceiling, including thinking and subagents.
+Generation is not a search dimension. Ceiling hits are model failures.
 No controls, reference-agent runs, pilot or sponsor adjudication occur here.
 """
 import argparse
@@ -80,18 +79,7 @@ def candidates(options):
     return selected
 
 
-def allowance(samples, hard_limit):
-    """Only this subject's completed aggregate usage establishes a fourfold cap."""
-    if not samples and (type(hard_limit) is not int or hard_limit <= 0):
-        raise TestFault('actual positive route generation limit required for bootstrap')
-    if any(type(n) is not int or n < 0 for n in samples):
-        raise TestFault('invalid completed aggregate usage')
-    if not samples:
-        return {'tokens': hard_limit, 'bootstrap': True, 'source': 'discovered route hard limit'}
-    cap = 4 * max(samples)
-    if cap <= 0:
-        raise TestFault('fourfold allowance needs positive completed usage; sponsor review required')
-    return {'tokens': cap, 'bootstrap': False, 'source': 'own completed tuning usage x4'}
+GENERATION_CEILING = 100_000
 
 
 def select_candidate(trials, count):
@@ -369,8 +357,8 @@ def checked_manifest(path, runtime_options):
     from comparison.runtime import checked_tuning_kwargs
     # Validation uses the discovered allowlist without constructing an agent.
     for model, route in manifest['routes'].items():
-        if route['hard_limit'] is not None:
-            allowance([], route['hard_limit'])
+        if route['hard_limit'] is not None and (type(route['hard_limit']) is not int or route['hard_limit'] <= 0):
+            raise TestFault('invalid discovered route hard limit')
         setups = candidates(route['options'])
         if not 1 <= len(setups) <= 6 or len({fingerprint(s) for s in setups}) != len(setups):
             raise TestFault('discovery must provide 1–6 distinct legal setups: ' + model)
@@ -408,8 +396,7 @@ def classify_worker(root, fixture, cap):
     if result['status'] == 'test_fault':
         raise TestFault('subject runtime reported a within-route fault')
     samples = result.get('samples', [])
-    if result['status'] == 'pending_review' or result.get('iteration_limit') or any(
-            'length' in row.get('finishes', []) for row in samples):
+    if result.get('reason') == 'generation_ceiling':
         return 'model_failure', None, True
     if result['status'] != 'completed' or not samples:
         raise TestFault('subject did not produce a complete measured result')
@@ -422,6 +409,9 @@ def classify_worker(root, fixture, cap):
     total = sum(usage)
     if cap is not None and total >= cap:
         return 'model_failure', total, True
+    if result.get('iteration_limit') or any(
+            'length' in row.get('finishes', []) for row in samples):
+        return 'model_failure', total, False
     collected = root / 'collected'
     if fixture['cell'].startswith('planning'):
         try:
@@ -477,13 +467,23 @@ class Tuning:
         source = external(source)
         if json.loads((source / 'manifest.json').read_text()) != self.manifest:
             raise TestFault('carry requires the same manifest')
+        # Inspect every historical evidence directory, not only the latest row:
+        # carried rows may point into an older run whose ceiling was misclassified.
+        ceiling_keys = set()
+        for path in source.parent.glob('tuning-*/trials.json'):
+            manifest_path = path.parent / 'manifest.json'
+            if not manifest_path.exists() or json.loads(manifest_path.read_text()) != self.manifest:
+                continue
+            for row in json.loads(path.read_text()):
+                log = Path(row['evidence']) / 'worker.log'
+                if log.exists() and 'generation ceiling' in log.read_text(errors='replace'):
+                    ceiling_keys.add(self.trial_key(row))
         rows = json.loads((source / 'trials.json').read_text())
         for old in rows:
             key = self.trial_key(old)
             record = self.progress[old['model']]
-            if old.get('reason') == 'inactivity' or not (
-                    old['outcome'] == 'pass' or old['outcome'] == 'model_failure' and
-                    old.get('reason') in ('normal_exit', 'length')):
+            log = Path(old['evidence']) / 'worker.log'
+            if key in ceiling_keys or (log.exists() and 'generation ceiling' in log.read_text(errors='replace')) or old['outcome'] not in ('pass', 'model_failure'):
                 self.reruns.add(key)
                 record['rerun'] = record.get('rerun', 0) + 1
                 continue
@@ -501,8 +501,6 @@ class Tuning:
             self.current = None
             self.carried[key] = row
             self.trials.append(row)
-            if row.get('pending_review'):
-                record.setdefault('pending_review', []).append(row)
             record['done'] += 1
             record['carried'] = record.get('carried', 0) + 1
         for record in self.progress.values():
@@ -606,8 +604,7 @@ class Tuning:
         name = ('holdout' if holdout else 'search') + '-' + str(index) + '-' + cell
         root = self.root / ('subject-' + str(ELIGIBLE.index(model))) / name
         fixture = prepare_trial(root, model, cell, setup, holdout)
-        budget = (allowance(completed[cell], route['hard_limit']) if completed[cell] or route['hard_limit'] is not None
-                  else {'tokens': None, 'kind': 'runtime-default-bootstrap', 'completed': []})
+        budget = {'tokens': GENERATION_CEILING, 'source': 'fixed per-trial completion tokens'}
         config = json.loads((root / 'config.json').read_text())
         config['generation_ceiling'] = budget['tokens']
         config['generation_request_limit'] = route.get('request_limit')
@@ -629,30 +626,23 @@ class Tuning:
         after = telemetry(root, 'identity-after', model)
         if (before['pid'], before['engine']) != (after['pid'], after['engine']):
             raise TestFault('served identity changed during tuning cell')
+        reason = monitored['reason']
         if monitored['outcome'] == 'pass':
             self.runner.transition(attempt, 'grading')
-            outcome, tokens, pending = classify_worker(root, fixture, budget['tokens'])
+            outcome, tokens, ceiling_hit = classify_worker(root, fixture, GENERATION_CEILING)
+            if ceiling_hit:
+                reason = 'generation_ceiling'
         else:
             outcome, tokens = monitored['outcome'], None
-            pending = outcome == 'pending_review'
-        if pending:
-            outcome = 'model_failure'
-        row = dict(active, outcome=outcome, reason=monitored['reason'],
-                   aggregate_tokens=tokens, pending_review=pending)
+        row = dict(active, outcome=outcome, reason=reason, aggregate_tokens=tokens)
         row.pop('identity', None)
         state = self.runner.state()['attempts'][attempt]
-        if state['state'] == 'provisional' and pending:
-            self.journal.append('provisional', attempt_id=attempt, outcome=outcome,
-                                reason=monitored['reason'], pending_review=True,
-                                aggregate_tokens=tokens, evidence=str(root), allowance=budget)
-        elif state['state'] != 'provisional':
-            self.runner.outcome(attempt, outcome, reason=monitored['reason'], pending_review=pending,
+        if state['state'] != 'provisional':
+            self.runner.outcome(attempt, outcome, reason=reason,
                                 aggregate_tokens=tokens, evidence=str(root), allowance=budget)
         self.trials.append(row)
         dump(root / 'classification.json', row)
         dump(self.root / 'trials.json', self.trials)
-        if pending:
-            self.progress[model].setdefault('pending_review', []).append(row)
         self.progress[model]['done'] += 1
         if key in self.reruns:
             self.progress[model]['rerun_done'] += 1
@@ -691,6 +681,21 @@ class Tuning:
                 rows.extend(candidate_rows)
                 dump(self.root / 'trials.json', self.trials)
             winner = select_candidate(rows, len(setups))
+            # Holdouts belong to the selected setup. Keep old evidence, but do not
+            # count a superseded setup's holdouts toward the active coverage.
+            stale = [row for row in self.trials if row['model'] == model and
+                     row['holdout'] and row['candidate'] != winner]
+            for row in stale:
+                self.trials.remove(row)
+                self.carried.pop(self.trial_key(row), None)
+                self.progress[model]['done'] -= 1
+                self.progress[model]['carried'] -= 1
+            stale_keys = {key for key in self.reruns if key[0] == model and key[3] and key[1] != winner}
+            if stale or stale_keys:
+                self.reruns -= stale_keys
+                self.reruns.update((model, winner, cell, True) for cell in CELLS)
+                self.progress[model]['rerun'] = sum(key[0] == model for key in self.reruns)
+                dump(self.root / 'trials.json', self.trials)
             self.notice('progress', 'Candidate selected on checks, then direct speed; opening holdouts once',
                         model=model, candidate=winner)
             held = []
@@ -717,8 +722,7 @@ class Tuning:
                 self.runner.outcome(attempt, 'test_fault', reason=reason, evidence=self.current['evidence'])
                 state = self.runner.state()['attempts'][attempt]
             row = {k: v for k, v in self.current.items() if k != 'identity'}
-            row.update(outcome=state.get('outcome', 'test_fault'), reason=reason,
-                       pending_review=state.get('outcome') == 'pending_review')
+            row.update(outcome=state.get('outcome', 'test_fault'), reason=reason)
             dump(Path(row['evidence']) / 'classification.json', row)
             if 'cell' in row and not any(r['attempt'] == attempt for r in self.trials):
                 self.trials.append(row)

@@ -225,7 +225,7 @@ def run_gate(root, model, journal, notifier):
         dump(root / 'probe-samples.json', [])
     after = telemetry(root, 'identity-after', model)
     if monitored['reason'] not in ('normal_exit', 'worker_exit'):
-        gate = {'pending_review': 'pending_review', 'test_fault': 'test_fault',
+        gate = {'test_fault': 'test_fault',
                 'model_failure': 'out_protocol'}[monitored['outcome']]
         probe_samples = json.loads((root / 'probe-samples.json').read_text())
         rates = [s.get('tokens_per_second') for s in probe_samples]
@@ -236,7 +236,7 @@ def run_gate(root, model, journal, notifier):
     elif monitored['outcome'] == 'pass':
         report = assess(root, batches, before, after)
         runner.transition(attempt, 'grading')
-        outcome = {'eligible': 'pass', 'pending_review': 'pending_review',
+        outcome = {'eligible': 'pass',
                    'test_fault': 'test_fault'}.get(report['gate'], 'model_failure')
         runner.outcome(attempt, outcome, evidence=report)
     else:

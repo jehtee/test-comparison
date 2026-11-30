@@ -11,16 +11,16 @@ from unittest.mock import patch
 from comparison.isolation import TestFault
 from comparison.runner import SUBJECTS, Watchdog, monitor_process
 from comparison.site_state import update_site
-from comparison.tuning import ELIGIBLE, Tuning, allowance, plan_reference, planning_fixture
+from comparison.tuning import ELIGIBLE, Tuning, GENERATION_CEILING, plan_reference, planning_fixture
 
 
 class TuningIntegrationTests(unittest.TestCase):
     def test_trial_monitor_terminal_contract(self):
         cases = (
             ('normal_exit', None, True, 0, 'pass'),
-            ('inactivity', 'inactivity', True, 0, 'pending_review'),
+            ('inactivity', 'inactivity', True, 0, 'test_fault'),
             ('repeated_noop', 'repeated_noop', True, 0, 'model_failure'),
-            ('generation_ceiling', 'generation_ceiling', True, 0, 'pending_review'),
+            ('generation_ceiling', 'generation_ceiling', True, 0, 'model_failure'),
             ('unhealthy_route', 'inactivity', False, 0, 'test_fault'),
             ('worker_exit', None, True, 7, 'test_fault'),
         )
@@ -75,24 +75,13 @@ class TuningIntegrationTests(unittest.TestCase):
                     self.assertEqual(set(result), {'outcome', 'reason', 'returncode'})
                     self.assertEqual(result['outcome'], outcome)
                     self.assertEqual(result['reason'], trigger or name)
-                    classification = 'model_failure' if outcome == 'pending_review' else outcome
-                    self.assertEqual(row['outcome'], classification)
-                    self.assertEqual(row['pending_review'], outcome == 'pending_review')
+                    self.assertEqual(row['outcome'], outcome)
                     recorded = tuning.runner.state()['attempts'][row['attempt']]
-                    self.assertEqual(recorded['outcome'], classification)
+                    self.assertEqual(recorded['outcome'], outcome)
                     self.assertEqual(recorded['provisional']['reason'], result['reason'])
                     self.assertEqual(json.loads((Path(row['evidence']) / 'classification.json').read_text()), row)
                 self.assertEqual(json.loads((root / 'trials.json').read_text()), tuning.trials)
                 self.assertEqual(completed[cell], [5, 5] if outcome == 'pass' else [])
-                flagged = tuning.progress[model].get('pending_review', [])
-                self.assertEqual(flagged, tuning.trials if outcome == 'pending_review' else [])
-                with patch('comparison.site_state.update_site') as update:
-                    tuning.site()
-                self.assertEqual(update.call_args.kwargs['tuning'][model].get('pending_review', []), flagged)
-                if outcome == 'pending_review':
-                    from comparison.tuning import CELLS, select_candidate
-                    rows = [dict(tuning.trials[0], cell=c, tokens_per_second=20) for c in CELLS]
-                    self.assertEqual(select_candidate(rows, 1), 0)
 
     def test_failed_holdout_keeps_setup_and_continues_other_models(self):
         from comparison.tuning import CELLS
@@ -111,9 +100,16 @@ class TuningIntegrationTests(unittest.TestCase):
                 seen.append((model, cell, holdout))
                 return dict(candidate=index, cell=cell, holdout=holdout,
                             outcome='model_failure' if holdout and model == ELIGIBLE[0] else 'pass',
-                            pending_review=False, evidence=str(root))
+                            evidence=str(root))
             stack.enter_context(patch.object(tuning, 'trial', side_effect=trial))
+            stale = dict(model=ELIGIBLE[0], candidate=1, cell='planning-small', holdout=True)
+            tuning.trials.append(stale)
+            tuning.carried[tuning.trial_key(stale)] = stale
+            tuning.progress[ELIGIBLE[0]].update(done=1, carried=1)
             tuning.run()
+            self.assertNotIn(stale, tuning.trials)
+            self.assertEqual(tuning.progress[ELIGIBLE[0]]['rerun'], 4)
+            self.assertEqual(tuning.progress[ELIGIBLE[0]]['carried'], 0)
             self.assertEqual(len(seen), len(ELIGIBLE) * len(CELLS) * 2)
             self.assertEqual(tuning.frozen[ELIGIBLE[0]]['status'], 'inconclusive')
             self.assertEqual(tuning.frozen[ELIGIBLE[0]]['setup'], {})
@@ -123,7 +119,7 @@ class TuningIntegrationTests(unittest.TestCase):
                 tuning.site()
             self.assertIn('inconclusive', update.call_args.kwargs['tuning'][ELIGIBLE[0]]['note'])
 
-    def test_carry_reuses_completed_results_and_reruns_inactivity(self):
+    def test_carry_reuses_finished_results_except_historical_ceiling_hits(self):
         from comparison.tuning import dump
         with tempfile.TemporaryDirectory() as folder, ExitStack() as stack:
             root = Path(folder)
@@ -144,6 +140,14 @@ class TuningIntegrationTests(unittest.TestCase):
                                  outcome=outcome, reason=reason, evidence=str(evidence),
                                  attempt=str(evidence) + ':1', aggregate_tokens=5))
             dump(source / 'trials.json', rows)
+            # The latest classification looks finished, but its ancestor was cut.
+            history = root / 'tuning-older'
+            history.mkdir()
+            dump(history / 'manifest.json', manifest)
+            ancestor = history / 'trial'
+            ancestor.mkdir()
+            (ancestor / 'worker.log').write_text('aggregate tuning generation ceiling\n')
+            dump(history / 'trials.json', [dict(rows[-1], evidence=str(ancestor))])
             stack.enter_context(patch('comparison.tuning.external', side_effect=lambda p: p))
             stack.enter_context(patch('comparison.tuning.candidates', return_value=[{}] * 4))
             tuning = Tuning(dest, manifest)
@@ -156,13 +160,36 @@ class TuningIntegrationTests(unittest.TestCase):
             self.assertEqual(tuning.trial(model, 0, 'planning-small', {}, {}, completed)['outcome'], 'pass')
             self.assertEqual(completed['planning-small'], [5])
 
-    def test_default_bootstrap_then_own_fourfold(self):
-        watchdog = Watchdog(None, clock=lambda: 0)
-        self.assertIsNone(watchdog.observe('decode', {'generated_tokens': 1000000}))
-        self.assertEqual(allowance([70, 90], None)['tokens'], 360)
-        capped = Watchdog(360, clock=lambda: 0)
-        self.assertEqual(capped.observe('decode', {'generated_tokens': 360}),
-                         'generation_ceiling')
+    def test_fixed_ceiling_stops_worker_and_continues(self):
+        with tempfile.TemporaryDirectory() as folder, ExitStack() as stack:
+            root = Path(folder)
+            tuning = Tuning(root, {})
+            model, cell = ELIGIBLE[0], 'planning-small'
+            identity = {'pid': 123, 'engine': 'mlx'}
+            stack.enter_context(patch('comparison.gates.telemetry', return_value=identity))
+            stack.enter_context(patch.object(tuning, 'notice'))
+            results = []
+            def worker(command, cwd, logfile, runner, attempt, watch, progress, health, **kwargs):
+                self.assertEqual(watch.ceiling, GENERATION_CEILING)
+                result = monitor_process(
+                    [sys.executable, '-c', 'import time; time.sleep(60)'], cwd, logfile,
+                    runner, attempt, watch,
+                    lambda: {'phase': 'running', 'counters': {'generated_tokens': 100001}},
+                    health, poll=0.01)
+                results.append(result)
+                return result
+            stack.enter_context(patch('comparison.tuning.monitor_process', side_effect=worker))
+            for index in range(2):
+                row = tuning.trial(model, index, cell, {}, {'hard_limit': 12}, {cell: []})
+                self.assertEqual((row['outcome'], row['reason']),
+                                 ('model_failure', 'generation_ceiling'))
+                state = tuning.runner.state()['attempts'][row['attempt']]
+                self.assertEqual(state['outcome'], 'model_failure')
+                self.assertEqual(state['provisional']['reason'], 'generation_ceiling')
+                self.assertEqual(json.loads((Path(row['evidence']) / 'classification.json').read_text()), row)
+            self.assertEqual(len(results), 2)
+            self.assertTrue(all(result['returncode'] != 0 for result in results))
+            self.assertEqual(json.loads((root / 'trials.json').read_text()), tuning.trials)
 
     def test_six_subjects_and_page_records(self):
         self.assertEqual(set(ELIGIBLE), set(SUBJECTS))

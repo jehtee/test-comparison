@@ -229,12 +229,11 @@ frozen setup's speed is known before scoring. If fewer legal combinations
 exist, test every combination and publish the reduced count. A failed holdout
 makes tuning inconclusive; no picking another setup using holdout feedback.
 
-The common per-model tuning allocation is 7 × (Bps + Bpl + Bcs + Bcl): six
-four-cell candidates plus holdouts, using section 8's measured cell allowances.
-Thinking/subagents count; direct speed-probe costs are separate. Publish numeric
-allowances and extensions before use. Raise them for larger observed usage;
-never borrow later trials' coverage for an earlier candidate. If resources
-cannot cover tuning, stop for design revision, not an under-tuned winner.
+The common per-model tuning allocation is 28 × 100,000 completion tokens: six
+four-cell candidates plus four holdouts, using section 8's fixed trial ceiling.
+Thinking/subagents count; direct speed-probe costs are separate. Publish usage
+before scoring; never borrow later trials' coverage for an earlier candidate.
+If resources cannot cover tuning, stop for design revision, not an under-tuned winner.
 Never retune from scored outcomes.
 Record engine/model revision, template, context, thinking, sampling, seeds,
 tool permissions, concurrency, and every budget.
@@ -274,9 +273,9 @@ changes and heartbeats alone never reset it. Also detect repeated no-op/failing
 tool cycles; probe route health, cancel the process tree, preserve evidence and
 continue.
 Test with injected hangs/loops. When tokens keep streaming but nothing else
-advances, generation continues only to its generation ceiling; a ceiling hit
-goes to sponsor review under section 8, not automatic failure. No fixed wall
-clock stops a normally progressing run.
+advances, generation continues only to its fixed 100,000 completion-token ceiling;
+a ceiling hit is model_failure/generation_ceiling under section 8 and the loop
+continues. No fixed wall clock stops a normally progressing run.
 
 Persist raw prompts, complete Hermes messages/tool events, errors, stream usage,
 settings, seeds, model identity, timestamps, workspace/submission hashes,
@@ -345,16 +344,11 @@ comparison/results.py, without another renderer or server.
 ## 8. Two-day envelope and one-change rounds
 
 No Sol reference-agent runs are performed. Deterministic grading references
-remain checker tests, not model usage samples. For each subject and tuning cell,
-B is four times its largest completed aggregate tuning usage, including
-thinking and any subagents. Bootstrap the first cell from the discovered runtime
-generation default; an unset default adds no cap to the first trial. Disclose
-this before use. Retain usage and raise B as completed
-observations require. Censored runs cannot establish adequacy. Scoring ceilings
-come from subjects' completed tuning usage under the same fourfold rule; publish
-numeric ceilings and verify context/provider headroom before scoring.
-Every generation/session ceiling hit stops for sponsor review, not automatic
-model failure. Never reduce headroom to meet the schedule.
+remain checker tests, not model usage samples. Every trial has the same fixed
+ceiling of 100,000 aggregate completion tokens, including thinking and any
+subagents, for every model and cell. A ceiling hit is a model failure with reason
+`generation_ceiling`; record the evidence and continue the loop. Never derive
+headroom from completed usage or reduce it to meet the schedule.
 
 The scored roster is six admitted subjects plus two default-setup controls,
 each taking two families, sixteen rungs and three replicates. The superseded
@@ -379,6 +373,8 @@ an explicitly revised round, not an undocumented second intervention.
 ## 9. Next gate
 
 Complete disjoint tuning, then sponsor review before pilot. The detached tuning
-runner stops before pilot; a supervisor waits for its exit.
+runner stops before pilot. Carry finished trials except generation-ceiling cuts
+found in any historical run's worker logs. Rerun those with the fixed 100,000-token
+ceiling, reselect each model's setup, and rerun holdouts if selection changes.
 
 

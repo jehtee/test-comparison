@@ -393,7 +393,7 @@ def main():
         recorder.event('generation_ceiling', error=str(exc))
         if workspace is not None:
             workspace.collect(root / 'collected')
-        dump(root / 'worker-result.json', {'status': 'pending_review', 'reason': 'generation_ceiling',
+        dump(root / 'worker-result.json', {'status': 'model_failure', 'reason': 'generation_ceiling',
                                            'samples': recorder.samples})
     except BaseException as exc:
         import traceback

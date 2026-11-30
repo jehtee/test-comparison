@@ -106,7 +106,7 @@ def summary(events) -> dict[str, Any]:
                             speeds.append(speed)
                     display = ("running" if phase in ACTIVE else
                                "not run" if phase in {None, "queued"} else
-                               outcome or "pending_review")
+                               outcome or "unclassified")
                     if not cell and _excluded(metadata.get(model, {})):
                         display = "excluded"
                     cell.update(display=display, phase=phase or "not run",

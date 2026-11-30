@@ -36,15 +36,6 @@ class TuningTests(unittest.TestCase):
         with self.assertRaises(TestFault):
             t.candidates({'context': [{}]})
 
-    def test_own_usage_fourfold_not_other_subjects_or_arbitrary_cap(self):
-        self.assertEqual(t.allowance([], 120)['tokens'], 120)
-        self.assertTrue(t.allowance([], 120)['bootstrap'])
-        self.assertEqual(t.allowance([70, 90], 120)['tokens'], 360)
-        self.assertFalse(t.allowance([70], 120)['bootstrap'])
-        for samples, cap in (([], None), ([-2], 120), ([True], 120), ([0], 120)):
-            with self.assertRaises(TestFault):
-                t.allowance(samples, cap)
-
     def test_plan_witnesses_and_disjoint_holdouts(self):
         for cell in t.CELLS[:2]:
             search, unseen = t.planning_fixture(cell), t.planning_fixture(cell, True)

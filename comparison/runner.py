@@ -17,7 +17,7 @@ SUBJECTS = (
     "mlx-community/gemma-4-31b-it-4bit",
     "inkling-2-mini")
 CONTROLS = ("Sonnet", "Terra")  # unresolved display aliases, never route identities
-OUTCOMES = {"pass", "model_failure", "test_fault", "pending_review", "excluded"}
+OUTCOMES = {"pass", "model_failure", "test_fault", "excluded"}
 PHASES = ("queued", "loading", "ready", "running", "grading", "provisional", "final")
 
 
@@ -369,10 +369,8 @@ def monitor_process(command, cwd, logfile, runner, attempt_id, watchdog, progres
                     except Exception as exc:
                         healthy = None
                         runner.journal.append("health_error", attempt_id=attempt_id, error=str(exc))
-                    outcome = "pending_review"
-                    if healthy is False and reason != "generation_ceiling":
-                        outcome = "test_fault"
-                    elif healthy is True and reason == "repeated_noop":
+                    outcome = "test_fault"
+                    if reason == "generation_ceiling" or healthy is True and reason == "repeated_noop":
                         outcome = "model_failure"
                     runner.outcome(attempt_id, outcome, reason=reason, route_healthy=healthy,
                                    logfile=str(logfile), censored=reason == "generation_ceiling")

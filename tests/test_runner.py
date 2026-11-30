@@ -162,13 +162,13 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(c["state"], "provisional")
         self.assertNotIn(c["route"], self.runner.state()["paused"])
 
-    def test_actual_streaming_generation_ceiling_pending_review(self):
+    def test_actual_streaming_generation_ceiling_model_failure(self):
         counter = [0]
         def progress():
             counter[0] += 1
             return {"phase": "running", "counters": {"decode_tokens": counter[0]}}
         result, c = self.run_actor("import time; time.sleep(60)", progress, ceiling=4)
-        self.assertEqual(result["outcome"], "pending_review")
+        self.assertEqual(result["outcome"], "model_failure")
         self.assertTrue(c["provisional"]["censored"])
 
     def test_actual_stream_bytes_exceed_inactivity_window(self):
