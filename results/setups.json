@@ -1,15 +1,15 @@
 {
   "TensorFold/Laguna-S-2.1-MLX-4bit": {
     "setup": {
-      "context": {"context_length": 82176},
-      "thinking": {"request_overrides": {"reasoning_effort": null, "extra_body": {"chat_template_kwargs": {"enable_thinking": true}}}},
+      "context": {"context_length": 1048576},
+      "thinking": {"request_overrides": {"reasoning_effort": "none", "extra_body": {"chat_template_kwargs": {"enable_thinking": false}}}},
       "sampling": {"request_overrides": {"temperature": 0}},
       "session": {}, "subagents": {}
     },
-    "status": "frozen",
-    "tokens_per_second": 46.29464573752287,
-    "tuning_run_id": "tuning-20261130T033740-streamed-usage",
-    "candidate": 3
+    "status": "inconclusive",
+    "tokens_per_second": 46.256365272249276,
+    "tuning_run_id": "retune-no-greedy-thinking-20261130T1714",
+    "candidate": 4
   },
   "mlx-community/KAT-Coder-V2.5-Dev-OptiQ-4bit": {
     "setup": {
@@ -25,27 +25,27 @@
   },
   "mlx-community/Qwen3.8-27B-4bit": {
     "setup": {
-      "context": {"context_length": 262144},
-      "thinking": {"request_overrides": {"reasoning_effort": "low", "extra_body": {"chat_template_kwargs": {"enable_thinking": true, "reasoning_effort": "low"}}}},
-      "sampling": {"request_overrides": {"temperature": 0}},
+      "context": {"context_length": 86662},
+      "thinking": {"request_overrides": {"reasoning_effort": "medium", "extra_body": {"chat_template_kwargs": {"enable_thinking": true, "reasoning_effort": "medium"}}}},
+      "sampling": {"request_overrides": {"temperature": 1.0, "top_p": 0.95, "extra_body": {"top_k": 20}}},
       "session": {}, "subagents": {}
     },
     "status": "frozen",
-    "tokens_per_second": 21.85601775268213,
-    "tuning_run_id": "tuning-20261130T033740-streamed-usage",
-    "candidate": 3
+    "tokens_per_second": 21.72228785859679,
+    "tuning_run_id": "retune-no-greedy-thinking-20261130T1714",
+    "candidate": 2
   },
   "mlx-community/gemma-4-31b-it-4bit": {
     "setup": {
-      "context": {"context_length": 83966},
+      "context": {"context_length": 262144},
       "thinking": {"request_overrides": {"reasoning_effort": null, "extra_body": {"chat_template_kwargs": {"enable_thinking": true}}}},
-      "sampling": {"request_overrides": {"temperature": 0}},
+      "sampling": {"request_overrides": {"temperature": 1.0, "top_p": 0.95, "extra_body": {"top_k": 64}}},
       "session": {}, "subagents": {}
     },
     "status": "frozen",
-    "tokens_per_second": 18.33694520166705,
-    "tuning_run_id": "tuning-20261130T033740-streamed-usage",
-    "candidate": 3
+    "tokens_per_second": 18.220952140753656,
+    "tuning_run_id": "retune-no-greedy-thinking-20261130T1714",
+    "candidate": 1
   },
   "inkling-2-mini": {
     "setup": {
