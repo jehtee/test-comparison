@@ -91,3 +91,27 @@ class TuningTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class ThinkingGreedyTests(unittest.TestCase):
+    def test_pairing_rule(self):
+        from comparison.tuning import thinking_with_greedy as bad
+        on = {'request_overrides': {'extra_body': {'chat_template_kwargs': {'enable_thinking': True}}}}
+        off = {'request_overrides': {'reasoning_effort': 'none', 'extra_body': {'chat_template_kwargs': {'enable_thinking': False}}}}
+        greedy = {'request_overrides': {'temperature': 0}}
+        rec = {'request_overrides': {'temperature': 1.0, 'top_p': 0.95}}
+        self.assertTrue(bad({'thinking': on, 'sampling': greedy}))
+        self.assertTrue(bad({'thinking': {'request_overrides': {'reasoning_effort': 'low'}}, 'sampling': greedy}))
+        self.assertFalse(bad({'thinking': on, 'sampling': rec}))
+        self.assertFalse(bad({'thinking': off, 'sampling': greedy}))
+        self.assertFalse(bad({'thinking': {'request_overrides': {'reasoning_effort': 'minimal'}}, 'sampling': {}}))
+
+    def test_selection_skips_the_pairing(self):
+        from comparison import tuning as t
+        on = {'request_overrides': {'extra_body': {'chat_template_kwargs': {'enable_thinking': True}}}}
+        setups = [{'thinking': on, 'sampling': {'request_overrides': {'temperature': 0}}},
+                  {'thinking': on, 'sampling': {'request_overrides': {'temperature': 1.0}}}]
+        rows = [dict(candidate=i, cell=c, holdout=False, outcome='pass', tokens_per_second=50 - i)
+                for i in (0, 1) for c in t.CELLS]
+        self.assertEqual(t.select_candidate(rows, 2), 0)
+        self.assertEqual(t.select_candidate(rows, 2, setups), 1)

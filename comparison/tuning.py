@@ -82,9 +82,25 @@ def candidates(options):
 GENERATION_CEILING = 100_000
 
 
-def select_candidate(trials, count):
+def thinking_with_greedy(setup):
+    """True for a setup that reasons (thinking on) with greedy decoding (temperature 0).
+    Published model guidance rules this pairing out: it loops without end
+    (sponsor-ruling-greedy-thinking-20261130.md)."""
+    temperature = ((setup.get('sampling') or {}).get('request_overrides') or {}).get('temperature')
+    if temperature != 0:
+        return False
+    thinking = (setup.get('thinking') or {}).get('request_overrides') or {}
+    kwargs = (thinking.get('extra_body') or {}).get('chat_template_kwargs') or {}
+    if kwargs.get('enable_thinking') is False or thinking.get('reasoning_effort') == 'none':
+        return False
+    return bool(kwargs.get('enable_thinking') or thinking.get('reasoning_effort'))
+
+
+def select_candidate(trials, count, setups=None):
     ranked = []
     for index in range(count):
+        if setups is not None and thinking_with_greedy(setups[index]):
+            continue
         rows = [r for r in trials if r['candidate'] == index and not r['holdout']]
         if len(rows) != 4 or {r['cell'] for r in rows} != set(CELLS):
             raise TestFault('candidate coverage incomplete')
@@ -744,7 +760,7 @@ class Tuning:
                 rows.extend(candidate_rows)
                 dump(self.root / 'trials.json', self.trials)
             try:
-                winner = select_candidate(rows, len(setups))
+                winner = select_candidate(rows, len(setups), setups)
             except TestFault as exc:
                 self.frozen[model] = {'status': 'inconclusive', 'reason': str(exc),
                                       'review': 'provisional; no sponsor adjudication supplied'}
@@ -892,7 +908,7 @@ def main():
             tuning.carry(args.carry_from)
         from comparison.workboard import ArtifactBoardChannel
         tuning.notifier = Notifier(tuning.journal, ArtifactBoardChannel(
-            ARTIFACTS / 'board', 'http://sherlock.local:18080/'))
+            ARTIFACTS / 'board', 'http://192.168.50.100:18080/'))
         tuning.run()
     except BaseException as exc:
         reason = type(exc).__name__ + ': ' + str(exc)
