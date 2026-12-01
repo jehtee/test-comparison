@@ -31,6 +31,7 @@ What failed while building and running this test, why, and what works. Read this
 - **Shared logic lives in `comparison/runner.py`** (watchdog, monitor, stop logic) and is imported by tuning. Fix it there so every step gets the fix.
 - **Each stage draws seeds from its own base** (tuning, smoke, pilot, scored). A shared seed formula made the pilot repeat smoke instances.
 - **Don't mock `subprocess.run` on an imported shared module to suppress page rendering**: it also mocks real coding calibration and corrupts its evidence. Mock the renderer boundary, or render normally.
+- **Tuning writes `step4-status.md`; only an explicit freeze writes `results/setups.json`.** A retune that didn't freeze left the pilot on the old setups. A guard caught it.
 - **Build defensively, but not on every unknown.** Raising on every unexpected condition stopped the run again and again.
 
 ## Agents and tokens
