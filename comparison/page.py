@@ -99,7 +99,7 @@ SQ = {"pass": "ok", "model_failure": "bad", "test_fault": "warn", "running": "ru
 CELL_RE = re.compile(r"([PC])(\d+) replicate (\d+)")
 
 
-def _grid(runs):
+def _grid(runs, live=True):
     """A 3 x 16 grid (replicate x rung) of squares coloured by outcome, plus a one-line summary."""
     grid, running = {}, None
     for run in runs if isinstance(runs, list) else []:
@@ -107,8 +107,11 @@ def _grid(runs):
         if not m:
             continue
         rung, rep = int(m.group(2)), int(m.group(3))
-        grid[(rep, rung)] = run.get("status", "queued")
-        if run.get("status") == "running":
+        status = run.get("status", "queued")
+        if status == "running" and not live:
+            status = "queued"  # a stopped run's last cell is not running
+        grid[(rep, rung)] = status
+        if status == "running":
             running = (m.group(1), rung, rep)
     if not grid:
         return None, None, None
@@ -135,13 +138,13 @@ def _grid(runs):
     return "".join(rows), summary, running
 
 
-def _family_cells(record, out, n_families=len(FAMILIES)):
+def _family_cells(record, out, n_families=len(FAMILIES), live=True):
     cells, running = [], None
     for key, _ in FAMILIES:
         if out:
             cells.append("<td class=skip></td>")
             continue
-        html_grid, summary, run = _grid((record or {}).get(key))
+        html_grid, summary, run = _grid((record or {}).get(key), live)
         if run:
             running = (key,) + run
         runs = (record or {}).get(key) or []
@@ -195,9 +198,12 @@ def setup_text(setup):
 
 
 def step_status(state, ops):
-    steps = dict(state.get("steps", {}))
+    steps = {k: dict(v) for k, v in state.get("steps", {}).items()}
+    current = (state.get("now") or {}).get("step")
     for name in STEPS:
         steps.setdefault(name, {"status": "not started"})
+        if steps[name].get("status") == "running" and current and name != current:
+            steps[name]["status"] = "stopped"  # superseded run; only the current step is live
     return steps
 
 
@@ -280,7 +286,8 @@ def render():
                _tuning_cell(tuning.get(full), out_model)]
         busy = False
         for step_name, records in (("Pilot", pilot), ("Scored round", scored)):
-            cells, run = _family_cells(records.get(full), out_model)
+            key = "pilot" if step_name == "Pilot" else "scored round"
+            cells, run = _family_cells(records.get(full), out_model, live=steps[key].get("status") == "running")
             row += cells
             if run:
                 busy, active = True, (step_name, short) + run
@@ -307,6 +314,15 @@ def render():
             "<i class='sq run'></i> running now <i class='sq'></i> not run yet. "
             "Median is of three runs; a gap between two models counts only if it is larger than both spreads. "
             "A test fault never counts against a model; it is fixed and rerun.</p>"]
+    cur = state.get("now") or {}
+    if not active and cur.get("step") == "tuning" and steps["tuning"].get("status") == "running":
+        short = next((sn for sn, fn in MODELS if fn == cur.get("model")), cur.get("model", ""))
+        job = str(cur.get("job", "")).rsplit("/", 1)[-1].split(":")[0]
+        m = re.match(r"(holdout|search)-(\d+)-(\w+-\w+)", job)
+        what = (f"{'holdout' if m.group(1) == 'holdout' else 'search'} task {m.group(3)}, setup {m.group(2)}"
+                if m else job)
+        since = _when(cur.get("since"))
+        now = f"Tuning: {short}, {what}" + (f" (since {since})" if since else "")
     if active:
         step_name, short, fam, _letter, rung, rep = active
         since = _when((state.get("now") or {}).get("since"))
