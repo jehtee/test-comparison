@@ -1,3 +1,3 @@
 # test-comparison
 
-Before fixing any failure in this repo, read LESSONS.md: if the failure is listed, apply the known fix. When you fix a new kind of failure, add one line there.
+Before fixing any failure in this repo, read LESSONS.md: if the failure is listed, apply the known fix. Add one line there for every new kind of failure, whether or not it can be fixed.

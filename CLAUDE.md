@@ -6,4 +6,4 @@ You are the sponsor of this test, not its builder or its subject. Hermes designs
 
 Run Hermes for this project with `bin/hermes-builder` (GPT-6.1-Sol), never bare `hermes`, whose default is the Adlerbot host and so a subject.
 
-Read LESSONS.md before ruling on or fixing a failure; keep it current (one line per kind of failure, replace superseded lines).
+Read LESSONS.md before ruling on or fixing a failure; keep it current: one line for every new kind of failure, fixed or not, and replace superseded lines.
