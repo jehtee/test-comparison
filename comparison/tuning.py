@@ -3,8 +3,8 @@
 The entry gate is final. A manifest supplies the six admitted routes, explicit
 constructor options and direct-probe mappings.
 Unsupported dimensions remain unchanged and are disclosed. Every trial has a
-fixed 100,000 completion-token ceiling, including thinking and subagents.
-Generation is not a search dimension. Ceiling hits are model failures.
+uses the shared 300,000 completion-token runaway backstop, including thinking.
+Generation is not a search dimension. Backstop hits retain a submission check.
 No controls, reference-agent runs, pilot or sponsor adjudication occur here.
 """
 import argparse
@@ -79,7 +79,8 @@ def candidates(options):
     return selected
 
 
-GENERATION_CEILING = 100_000
+from comparison.runner import RUNAWAY_BACKSTOP
+GENERATION_CEILING = RUNAWAY_BACKSTOP
 
 
 def thinking_with_greedy(setup):
@@ -409,6 +410,8 @@ def checked_manifest(path, runtime_options):
 
 def classify_worker(root, fixture, cap):
     result = json.loads((root / 'worker-result.json').read_text())
+    if 'grading' in result:
+        return result['grading']['status'], result['evidence']['tokens_used'], False
     if result['status'] == 'test_fault':
         raise TestFault('subject runtime reported a within-route fault')
     samples = result.get('samples', [])
@@ -641,7 +644,9 @@ class Tuning:
         if (before['pid'], before['engine']) != (after['pid'], after['engine']):
             raise TestFault('served identity changed during tuning cell')
         reason = monitored['reason']
-        if monitored['outcome'] == 'pass':
+        if monitored['reason'] == 'runaway_backstop':
+            outcome, tokens = monitored['outcome'], monitored['tokens_used']
+        elif monitored['outcome'] == 'pass':
             self.runner.transition(attempt, 'grading')
             outcome, tokens, ceiling_hit = classify_worker(root, fixture, GENERATION_CEILING)
             if ceiling_hit:
@@ -663,7 +668,7 @@ class Tuning:
         self.progress[model]['note'] = f'{name}: {outcome}'
         self.current = None
         self.notice('progress', 'Provisional tuning classification', **row)
-        if tokens is not None:
+        if tokens is not None and outcome == 'pass':
             completed[cell].append(tokens)
         return row
 

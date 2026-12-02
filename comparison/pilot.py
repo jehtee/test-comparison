@@ -20,7 +20,7 @@ from comparison.workboard import ArtifactBoardChannel
 SETUPS = REPO / 'results/setups.json'
 
 
-def selection(round_id, setups, smoke=False, smoke_models=('TensorFold/Laguna-S-2.1-MLX-4bit',)):
+def selection(round_id, setups, smoke=False, smoke_models=('TensorFold/Laguna-S-2.1-MLX-4bit',), subset=None):
     cells = []
     seed_base = 1810000 if smoke else 1910000
     for model in (tuple(smoke_models) if smoke else ELIGIBLE):
@@ -35,6 +35,12 @@ def selection(round_id, setups, smoke=False, smoke_models=('TensorFold/Laguna-S-
                         (100 if family == 'C' else 0) + level,
                         setup_hash=fingerprint(setups[model]['setup']), route='adlerbot',
                         control=False, retry=0))
+    if subset is not None:
+        requested = set(subset)
+        available = {f"{c['model']}:{c['family']}{c['level']}" for c in cells}
+        if not requested or requested - available:
+            raise TestFault('empty or unknown pilot cell selection: ' + repr(sorted(requested - available)))
+        cells = [c for c in cells if f"{c['model']}:{c['family']}{c['level']}" in requested]
     return cells
 
 
@@ -68,6 +74,10 @@ def prepare(root, cell, setup):
 
 def grade(root, cell):
     result = json.loads((root / 'worker-result.json').read_text())
+    if 'grading' in result:
+        graded = dict(result['grading'], reason=result['reason'], evidence=result['evidence'])
+        dump(root / 'grading-summary.json', graded)
+        return graded
     if result['status'] == 'test_fault':
         return {'status': 'test_fault', 'reason': result.get('error', 'worker fault')}
     if result.get('reason') == 'generation_ceiling':
@@ -86,9 +96,8 @@ def grade(root, cell):
             streamed = True
         counts.append(count)
     total = sum(counts)
-    if total >= GENERATION_CEILING or result.get('iteration_limit') or any(
-            'length' in row.get('finishes', []) for row in samples):
-        graded: dict = {'status': 'model_failure', 'reason': 'generation_or_iteration_limit'}
+    if result.get('iteration_limit'):
+        graded: dict = {'status': 'model_failure', 'reason': 'iteration_limit'}
     elif cell['family'] == 'P':
         fixture = json.loads((root / 'fixture.json').read_text())
         graded = planning.evaluate(fixture, root / 'collected/plan.json')
@@ -102,8 +111,9 @@ def grade(root, cell):
 
 class Pilot(Tuning):
     """Reuse the real monitored launcher, without running any tuning logic."""
-    def __init__(self, root, setups, smoke=False, site_root=ARTIFACTS, smoke_models=('TensorFold/Laguna-S-2.1-MLX-4bit',)):
+    def __init__(self, root, setups, smoke=False, site_root=ARTIFACTS, smoke_models=('TensorFold/Laguna-S-2.1-MLX-4bit',), subset=None):
         self.root, self.setups, self.smoke, self.site_root = Path(root), setups, smoke, Path(site_root)
+        self.subset = subset
         self.smoke_models = tuple(smoke_models)
         self.journal = Journal(self.root / 'journal.jsonl')
         self.runner = Runner(self.journal)
@@ -115,7 +125,7 @@ class Pilot(Tuning):
         if any(self.root.iterdir()):
             raise TestFault('pilot artifact directory must be new or empty')
         dump(self.root / 'setups.json', self.setups)
-        cells = selection(self.root.name, self.setups, self.smoke, self.smoke_models)
+        cells = selection(self.root.name, self.setups, self.smoke, self.smoke_models, self.subset)
         self.runner.enqueue(cells)
         for index, cell in enumerate(cells):
             prepare(self.root / f'trial-{index:04}', cell, self.setups[cell['model']]['setup'])
@@ -180,11 +190,13 @@ class Pilot(Tuning):
                 after = telemetry(root, 'identity-after', model)
                 if (before['pid'], before['engine']) != (after['pid'], after['engine']):
                     raise TestFault('served identity changed during pilot cell')
-                if monitored['outcome'] == 'pass':
+                if monitored['reason'] == 'runaway_backstop':
+                    graded = dict(status='model_failure', reason='runaway_backstop', evidence=monitored)
+                elif monitored['outcome'] == 'pass':
                     self.runner.transition(attempt, 'grading')
                     graded = grade(root, cell)
                 else:
-                    graded = dict(status=monitored['outcome'], reason=monitored['reason'])
+                    graded = dict(status=monitored['outcome'], reason=monitored['reason'], evidence=monitored)
             except Exception as exc:
                 graded = dict(status='test_fault', reason=f'{type(exc).__name__}: {exc}')
             if self.runner.state()['attempts'][attempt]['state'] != 'provisional':
@@ -211,6 +223,7 @@ def main():
     parser.add_argument('--smoke', action='store_true')
     parser.add_argument('--smoke-models', nargs='+', default=['TensorFold/Laguna-S-2.1-MLX-4bit'],
                         help='models for --smoke (each runs P1 and C1)')
+    parser.add_argument('--cells', nargs='+', help='chosen cells as MODEL:P1 or MODEL:C1; original pilot seeds')
     parser.add_argument('--prepare-only', action='store_true')
     parser.add_argument('--prepared', action='store_true')
     args = parser.parse_args()
@@ -225,7 +238,7 @@ def main():
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise SystemExit('another runner holds the inference lock')
-        pilot = Pilot(root, setups, args.smoke, smoke_models=args.smoke_models)
+        pilot = Pilot(root, setups, args.smoke, smoke_models=args.smoke_models, subset=args.cells)
         if not args.prepared:
             pilot.initialize()
         if not args.prepare_only:

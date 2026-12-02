@@ -71,8 +71,8 @@ class TuningIntegrationTests(unittest.TestCase):
         cases = (
             ('normal_exit', None, True, 0, 'pass'),
             ('inactivity', 'inactivity', True, 0, 'test_fault'),
-            ('repeated_noop', 'repeated_noop', True, 0, 'model_failure'),
-            ('generation_ceiling', 'generation_ceiling', True, 0, 'model_failure'),
+            ('repetition', 'repetition', True, 0, 'test_fault'),
+            ('runaway_backstop', 'runaway_backstop', True, 0, 'model_failure'),
             ('unhealthy_route', 'inactivity', False, 0, 'test_fault'),
             ('worker_exit', None, True, 7, 'test_fault'),
         )
@@ -117,7 +117,7 @@ class TuningIntegrationTests(unittest.TestCase):
                 self.assertEqual(len(started), 2)
                 self.assertEqual(len(tuning.trials), len(started))
                 for row, result in zip(tuning.trials, observed):
-                    self.assertEqual(set(result), {'outcome', 'reason', 'returncode'})
+                    self.assertTrue({'outcome', 'reason', 'returncode'} <= set(result))
                     self.assertEqual(result['outcome'], outcome)
                     self.assertEqual(result['reason'], trigger or name)
                     self.assertEqual(row['outcome'], outcome)
@@ -219,7 +219,7 @@ class TuningIntegrationTests(unittest.TestCase):
                 result = monitor_process(
                     [sys.executable, '-c', 'import time; time.sleep(60)'], cwd, logfile,
                     runner, attempt, watch,
-                    lambda: {'phase': 'running', 'counters': {'generated_tokens': 100001}},
+                    lambda: {'phase': 'running', 'counters': {'generated_tokens': 300000}},
                     health, poll=0.01)
                 results.append(result)
                 return result
@@ -227,10 +227,10 @@ class TuningIntegrationTests(unittest.TestCase):
             for index in range(2):
                 row = tuning.trial(model, index, cell, {}, {'hard_limit': 12}, {cell: []})
                 self.assertEqual((row['outcome'], row['reason']),
-                                 ('model_failure', 'generation_ceiling'))
+                                 ('model_failure', 'runaway_backstop'))
                 state = tuning.runner.state()['attempts'][row['attempt']]
                 self.assertEqual(state['outcome'], 'model_failure')
-                self.assertEqual(state['provisional']['reason'], 'generation_ceiling')
+                self.assertEqual(state['provisional']['reason'], 'runaway_backstop')
                 self.assertEqual(json.loads((Path(row['evidence']) / 'classification.json').read_text()), row)
             self.assertEqual(len(results), 2)
             self.assertTrue(all(result['returncode'] != 0 for result in results))

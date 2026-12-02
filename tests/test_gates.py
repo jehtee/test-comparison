@@ -82,16 +82,15 @@ class GateContracts(unittest.TestCase):
             self.assertEqual(report['tokens_per_second'], 21)
             self.assertIn('no pre-parser', report['attribution'])
 
-    def test_chunk_ceiling_and_cross_phase_tool_loops(self):
+    def test_chunk_counts_are_not_caps_and_cross_phase_loops_are_diagnosed(self):
         watchdog = Watchdog(8, loop_limit=3)
-        self.assertEqual(watchdog.observe('decode', {'generated_chunks': 8}),
-                         'generation_ceiling')
+        self.assertIsNone(watchdog.observe('decode', {'generated_chunks': 8}))
         watchdog = Watchdog(8192, loop_limit=3)
         reason = None
         for _ in range(3):
             watchdog.observe('decode', {'request_steps': 1})
             reason = watchdog.observe('tool', tool={'signature': 'x', 'changed': False, 'ok': False})
-        self.assertEqual(reason, 'repeated_noop')
+        self.assertEqual(reason, 'repetition')
 
     def test_progress_ignores_empty_stream_and_preserves_each_tool(self):
         records = [

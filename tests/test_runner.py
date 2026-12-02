@@ -120,10 +120,10 @@ class RunnerTests(unittest.TestCase):
         for index in range(6):
             reason = watch.observe("running", {"decode_tokens": index, "completed_tools": index},
                                    {"signature": "AB"[index % 2], "changed": False, "ok": False})
-        self.assertEqual(reason, "repeated_noop")
+        self.assertEqual(reason, "repetition")
         watch.observe("running", {}, {"signature": "AB", "changed": True, "ok": True})
         self.assertIsNone(watch.observe("running", {}, {"signature": "A", "changed": False, "ok": True}))
-        self.assertEqual(watch.observe("running", {"generated_tokens": 1000}), "generation_ceiling")
+        self.assertIsNone(watch.observe("running", {"generated_tokens": 1000}))
 
     def short_watchdog(self, ceiling=100000):
         return Watchdog(ceiling, window=0.3)
@@ -154,22 +154,21 @@ class RunnerTests(unittest.TestCase):
         with self.assertRaises(ProcessLookupError):
             os.kill(actor, 0)
 
-    def test_actual_repeated_loop_healthy_is_provisional_failure(self):
+    def test_repetition_without_trusted_broker_is_test_fault(self):
         result, c = self.run_actor("import time; time.sleep(60)", lambda: {
             "phase": "running", "counters": {},
             "tool": {"signature": "read-same-input", "changed": False, "ok": True}})
-        self.assertEqual(result["outcome"], "model_failure")
+        self.assertEqual(result["outcome"], "test_fault")
         self.assertEqual(c["state"], "provisional")
-        self.assertNotIn(c["route"], self.runner.state()["paused"])
 
-    def test_actual_streaming_generation_ceiling_model_failure(self):
+    def test_generation_count_does_not_end_cell(self):
         counter = [0]
         def progress():
             counter[0] += 1
             return {"phase": "running", "counters": {"decode_tokens": counter[0]}}
-        result, c = self.run_actor("import time; time.sleep(60)", progress, ceiling=4)
-        self.assertEqual(result["outcome"], "model_failure")
-        self.assertTrue(c["provisional"]["censored"])
+        result, c = self.run_actor("import time; time.sleep(0.15)", progress, ceiling=4)
+        self.assertEqual(result["outcome"], "pass")
+        self.assertEqual(result['reason'], 'normal_exit')
 
     def test_actual_stream_bytes_exceed_inactivity_window(self):
         counter = [0]

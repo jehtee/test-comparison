@@ -17,7 +17,7 @@ def dump(path, data):
     path.write_text(json.dumps(data, indent=2, default=str) + "\n")
 
 
-class GenerationCeiling(RuntimeError):
+class GenerationCeiling(BaseException):
     pass
 
 
@@ -238,10 +238,62 @@ class Broker:
     def __init__(self, workspace, config, recorder):
         self.workspace, self.config, self.recorder = workspace, config, recorder
         self.stage = 0
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()
         self.batches = json.loads(workspace.read("fixture.json"))["batches"] if config["family"] == "gate" else []
+        self.cell_end = None
+        if config['family'] in ('P', 'C'):
+            from comparison.runner import CellEnd, grade_submission
+            self.submitted = workspace.path / ('ledger.py' if config['family'] == 'C' else 'plan.json')
+            self.cell_end = CellEnd(lambda: grade_submission(recorder.root, config, self.submitted),
+                                    self.diagnose, recorder.event)
+
+    def diagnose(self, action):
+        """Check infrastructure first; only restore protected inputs, never outputs."""
+        import hashlib
+        from comparison.gates import telemetry, controller
+        from comparison.isolation import TestFault, _read_at
+        checks, faults = {}, []
+        try:
+            telemetry(self.recorder.root, 'repetition-health', self.config['model'])
+            checks['engine'] = 'healthy'
+        except Exception as exc:
+            faults.append('engine: ' + str(exc))
+            engine = 'ollama' if self.config['model'] in ('inkling-2-mini', 'qwen3.8-flash-next:125b-mlx') else 'mlx'
+            try:
+                controller(self.recorder.root, 'repetition-repair', 'switch', '--engine', engine, self.config['model'])
+                telemetry(self.recorder.root, 'repetition-health-repaired', self.config['model'])
+                checks['engine'] = 'repaired'
+            except Exception as repair:
+                return dict(fault=True, repaired=False, faults=faults, error=str(repair))
+        checks['tool_result'] = action['result']
+        try:
+            # Safe reads reject links and verify the immutable source snapshot.
+            for name, expected in self.workspace._protected.items():
+                data, _ = _read_at(self.workspace.start, name)
+                if hashlib.sha256(data).hexdigest() != expected:
+                    raise TestFault('protected source snapshot changed: ' + name)
+                target = self.workspace.path / name
+                current, mode = _read_at(self.workspace.path, name) if target.exists() else (None, None)
+                if current != data or mode != 0o400:
+                    faults.append('protected material: ' + name)
+                    if target.is_symlink() or (target.exists() and target.stat().st_nlink != 1):
+                        raise TestFault('unsafe protected target')
+                    if target.exists():
+                        target.chmod(0o600)
+                    target.write_bytes(data)
+                    target.chmod(0o400)
+            self.workspace.hashes()
+            checks['workspace'] = 'verified'
+            checks['protected_materials'] = 'verified'
+        except Exception as exc:
+            return dict(fault=True, repaired=False, faults=faults, checks=checks, error=str(exc))
+        return dict(fault=bool(faults), repaired=bool(faults), faults=faults, checks=checks)
 
     def call(self, name, args):
+        with self.lock:
+            return self._call(name, args)
+
+    def _call(self, name, args):
         from comparison.isolation import TestFault
         before = self.workspace.hashes()
         try:
@@ -276,8 +328,13 @@ class Broker:
                 raise ValueError("tool is not available")
         except (KeyError, IndexError, ValueError, TestFault) as exc:
             result = {"error": str(exc), "rejected": True}
+        after = self.workspace.hashes()
         self.recorder.event("tool_end", name=name, arguments=args, result=result,
-                            before=before, after=self.workspace.hashes(), stage=self.stage)
+                            before=before, after=after, stage=self.stage)
+        if self.cell_end is not None:
+            filename = self.submitted.name
+            self.cell_end.submission(after.get(filename))
+            result = self.cell_end.tool(name, args, result, before != after)
         return result
 
     def run_public(self):
@@ -336,9 +393,13 @@ def main():
     if args.config is None:
         parser.error('config required unless --describe-options')
     config = json.loads(args.config.read_text())
+    from comparison.runner import CellFinished, cell_evidence, RUNAWAY_BACKSTOP, grade_submission
+    if config.get('family') in ('P', 'C'):
+        config['generation_ceiling'] = RUNAWAY_BACKSTOP
     root = args.config.resolve().parent
     recorder = Recorder(root, config.get('generation_ceiling'), config.get('generation_request_limit'))
     agent = None
+    broker = None
     workspace = None
     try:
         # Resolve the explicitly requested provider, not the default or a fallback.
@@ -394,6 +455,8 @@ def main():
             dump(root / "worker-result.json", {"status": "dry_run", "tools": sorted(allowed)})
             return
         result = agent.run_conversation(config["prompt"])
+        # A final answer can consume the remaining budget without another request.
+        recorder.request_budget({})
         dump(root / "conversation.json", result)
         workspace.collect(root / "collected")
         dump(root / "worker-result.json", {"status": "completed", "gate_stages": broker.stage,
@@ -401,12 +464,26 @@ def main():
              "session_completion_tokens": agent.session_completion_tokens,
              "iteration_limit": agent.iteration >= agent.max_iterations if hasattr(agent, "iteration") else False})
         recorder.event("finished", gate_stages=broker.stage)
-    except GenerationCeiling as exc:
-        recorder.event('generation_ceiling', error=str(exc))
+    except CellFinished as finished:
         if workspace is not None:
             workspace.collect(root / 'collected')
-        dump(root / 'worker-result.json', {'status': 'model_failure', 'reason': 'generation_ceiling',
-                                           'samples': recorder.samples})
+        evidence = cell_evidence(root, {'phase': 'tool'}, finished.reason, finished.grading)
+        dump(root / 'cell-end.json', dict(outcome=finished.grading['status'], **evidence))
+        dump(root / 'worker-result.json', dict(status='completed', reason=finished.reason,
+             grading=finished.grading, samples=recorder.samples, evidence=evidence))
+        recorder.event('cell_finished', **evidence)
+    except GenerationCeiling as exc:
+        recorder.event('generation_ceiling', error=str(exc))
+        grading = (grade_submission(root, config, broker.submitted) if broker is not None
+                   else dict(status='model_failure', submission_exists=False))
+        evidence = cell_evidence(root, {'phase': 'decode'}, 'runaway_backstop', grading)
+        if workspace is not None:
+            workspace.collect(root / 'collected')
+        dump(root / 'cell-end.json', dict(outcome='model_failure', **evidence))
+        dump(root / 'worker-result.json', dict(status='completed', reason='runaway_backstop',
+             grading=dict(status='model_failure', reason='runaway_backstop'),
+             samples=recorder.samples, evidence=evidence))
+        recorder.event('cell_finished', **evidence)
     except BaseException as exc:
         import traceback
         recorder.event("worker_fault", error=str(exc), traceback=traceback.format_exc())

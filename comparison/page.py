@@ -207,6 +207,76 @@ def step_status(state, ops):
     return steps
 
 
+def journal_times(path, now=None):
+    """Actual cell elapsed time (running to provisional), including failed attempts."""
+    import statistics
+    starts, cells, durations = {}, {}, {}
+    now = dt.datetime.now().timestamp() if now is None else now
+    try:
+        handle = Path(path).open()
+    except OSError:
+        return {}
+    with handle:
+        for line in handle:
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue  # a live writer may have an incomplete trailing line
+            data, kind, stamp = event['data'], event['kind'], event['timestamp']
+            if kind == 'queue':
+                for cell in data['cells']:
+                    cells[cell['attempt_id']] = (cell['model'], cell['family'])
+                    cells[cell['cell_id']] = cells[cell['attempt_id']]
+            elif kind == 'retry':
+                cells[data['attempt_id']] = cells[data['cell_id']]
+            elif kind == 'transition' and data['state'] == 'running':
+                starts[data['attempt_id']] = stamp
+            elif kind == 'provisional' and data['attempt_id'] in starts:
+                attempt = data['attempt_id']
+                durations.setdefault(cells[attempt], []).append(max(0, stamp - starts.pop(attempt)))
+    result = {key: dict(total=sum(values), median=statistics.median(values), levels=len(values))
+              for key, values in durations.items()}
+    for key in cells.values():
+        result.setdefault(key, dict(total=0, median=None, levels=0))
+    for attempt, stamp in starts.items():
+        record = result.setdefault(cells[attempt], dict(total=0, median=None, levels=0))
+        record['total'] += max(0, now - stamp)
+        record['running'] = True
+    return result
+
+
+def _duration(seconds):
+    if seconds is None:
+        return '—'
+    return f'{seconds / 60:.2f} min'
+
+
+def _timing_table(state):
+    previous = ARTIFACTS / 'repeat-pilot-retuned-20261130T1757/journal.jsonl'
+    sources = [('repeat-pilot-retuned-20261130T1757', previous)]
+    current = state.get('journal')
+    if current and Path(current) != previous and state.get('pilot'):
+        sources.append((Path(current).parent.name, Path(current)))
+    out = ['<h2>Pilot actual times</h2>',
+           '<p class=facts>Cell time: running to classification, excluding model loading; '
+           'includes failed attempts and grading. Live totals include the running cell; '
+           'median per level uses completed attempts only.</p>',
+           '<table><tr><th>Pilot</th><th>Model</th><th>Family</th><th>Actual total time</th>'
+           '<th>Median time per level</th><th>Completed levels / attempts</th></tr>']
+    for label, path in sources:
+        times = journal_times(path)
+        for short, full in MODELS:
+            for family, name in (('P', 'Planning'), ('C', 'Coding')):
+                row = times.get((full, family))
+                if row is None and full not in {model for model, _ in times}:
+                    continue
+                row = row or dict(total=0, median=None, levels=0)
+                out.append(f'<tr><td>{_e(label)}</td><td>{_e(short)}</td><td>{name}</td>'
+                           f'<td>{_duration(row["total"])}{" (live)" if row.get("running") else ""}</td>'
+                           f'<td>{_duration(row["median"])}</td><td>{row["levels"]}</td></tr>')
+    return '\n'.join(out + ['</table>'])
+
+
 def render():
     state = _load(ARTIFACTS / "site-state.json")
     ops = _load(ARTIFACTS / "ops-status.json")
@@ -328,6 +398,7 @@ def render():
         since = _when((state.get("now") or {}).get("since"))
         now = (f"{step_name}: {short}, {fam} level {rung} of {RUNGS}" + (f", run {rep} of 3" if step_name != "Pilot" else "")
                + (f" (step running since {since})" if since else ""))
+    out.append(_timing_table(state))
     return "\n".join(out).replace("@@NOW@@", _e(now))
 
 

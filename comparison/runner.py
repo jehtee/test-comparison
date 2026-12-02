@@ -254,6 +254,110 @@ class Runner:
                 self.journal.append("route_pause", route=c["route"], reason="recovery requires actor cleanup")
 
 
+RUNAWAY_BACKSTOP = 300_000
+
+
+class CellFinished(BaseException):
+    """Private control signal: hidden grades never enter a tool response."""
+    def __init__(self, reason, grading):
+        self.reason, self.grading = reason, grading
+
+
+class CellEnd:
+    """Shared submission/repetition policy, used inside the trusted broker."""
+    def __init__(self, grade, diagnose, event, repeats=4):
+        self.grade, self.diagnose, self.event = grade, diagnose, event
+        self.watch = Watchdog(None, loop_limit=repeats)
+        self.previous = None
+        self.recoveries = 0
+        self.last_actions = []
+
+    def submission(self, fingerprint):
+        if fingerprint == self.previous:
+            return
+        self.previous = fingerprint
+        grading = self.grade()
+        self.event('submission_check', grading=grading)
+        if grading['status'] == 'test_fault':
+            raise CellFinished('checker_fault', grading)
+        if grading['status'] == 'pass':
+            raise CellFinished('pass_on_change', grading)
+        # A changed answer is progress, even if it is not yet correct.
+        self.watch.loops, self.watch.history, self.watch.last_tool = 0, [], None
+        self.recoveries = 0
+
+    def tool(self, name, args, result, changed):
+        action = dict(name=name, arguments=args, result=result)
+        self.last_actions = (self.last_actions + [action])[-8:]
+        signature = hashlib.sha256(_encoded([name, args, result])).hexdigest()
+        reason = self.watch.observe('tool', tool=dict(signature=signature,
+                                   ok=True, changed=changed))
+        if reason != 'repetition':
+            return result
+        diagnosis = self.diagnose(action)
+        self.event('repetition_diagnosis', action=action, diagnosis=diagnosis,
+                   recoveries=self.recoveries)
+        self.watch.loops, self.watch.history, self.watch.last_tool = 0, [], None
+        if diagnosis.get('fault'):
+            self.event('test_fault_recovery', **diagnosis)
+            if not diagnosis.get('repaired'):
+                raise CellFinished('unrepaired_environment', dict(status='test_fault', diagnosis=diagnosis))
+            return dict(result, runner_message='A test environment fault was repaired. Continue your work.')
+        if self.recoveries == 3:
+            raise CellFinished('failed_recoveries', dict(status='model_failure',
+                               recoveries=3, last_actions=self.last_actions))
+        self.recoveries += 1
+        message = ('You are repeating ' + json.dumps([name, args], ensure_ascii=False) +
+                   ' without progress and keep getting ' + json.dumps(result, ensure_ascii=False) +
+                   '. Change your approach and continue. The runner has checked the environment.')
+        self.event('recovery_message', recovery=self.recoveries, message=message)
+        return dict(result, runner_message=message)
+
+
+def grade_submission(root, config, submitted):
+    """Check a private immutable copy, never a live actor workspace."""
+    import tempfile
+    from comparison.isolation import _read_at, TestFault
+    root, submitted = Path(root), Path(submitted)
+    with tempfile.TemporaryDirectory(dir=os.environ['TMPDIR']) as temp:
+        snapshot = Path(temp) / submitted.name
+        try:
+            data, _ = _read_at(submitted.parent, submitted.name)
+            snapshot.write_bytes(data)
+            snapshot.chmod(0o400)
+        except FileNotFoundError:
+            pass
+        except TestFault as exc:
+            return dict(status='test_fault', submission_exists=True, reason=str(exc))
+        return _grade_snapshot(root, config, snapshot)
+
+
+def _grade_snapshot(root, config, submitted):
+    import tempfile
+    from comparison import coding, planning
+    root, submitted = Path(root), Path(submitted)
+    if (root / 'hidden-fixture.json').exists():
+        from comparison.tuning import check_plan, grade_code
+        fixture = json.loads((root / 'hidden-fixture.json').read_text())
+        if config['family'] == 'P':
+            try:
+                answer = json.loads(submitted.read_text())
+            except (OSError, ValueError):
+                answer = None
+            passed = check_plan(fixture, answer)
+        else:
+            with tempfile.TemporaryDirectory(dir=os.environ['TMPDIR']) as temp:
+                passed = submitted.is_file() and grade_code(submitted.read_text(), fixture, Path(temp) / 'check')
+        return dict(status='pass' if passed else 'model_failure', submission_exists=submitted.is_file())
+    if config['family'] == 'P':
+        graded = planning.evaluate(json.loads((root / 'fixture.json').read_text()), submitted)
+    else:
+        exposure = json.loads((root / 'exposure.json').read_text())
+        graded = coding.grade(submitted, exposure['level'], root / 'bundle')
+        graded['status'] = graded.pop('class')
+    return dict(graded, submission_exists=submitted.is_file())
+
+
 class Watchdog:
     """One fixed liveness window, independent of route and phase."""
     def __init__(self, generation_ceiling, loop_limit=4, clock=time.monotonic, window=300):
@@ -287,11 +391,8 @@ class Watchdog:
                         self.loops = self.limit
             else:
                 self.loops, self.last_tool, self.history = 0, None, []
-        if self.ceiling is not None and max(counters.get("generated_tokens", counters.get("decode_tokens", 0)),
-               counters.get("generated_chunks", 0)) >= self.ceiling:
-            return "generation_ceiling"
         if self.loops >= self.limit:
-            return "repeated_noop"
+            return "repetition"
         if now - self.changed >= self.window:
             return "inactivity"
         return None
@@ -327,6 +428,35 @@ def cancel_tree(process, grace=0.15):
     process.wait(timeout=5)
 
 
+def cell_evidence(root, sample, reason, grading=None):
+    """Retain timeout/failure context including unfinished-request token estimates."""
+    actions, completions, streamed, repetitions = [], {}, {}, []
+    path = Path(root) / 'events.jsonl'
+    if path.exists():
+        with path.open() as handle:
+            for line in handle:
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    continue
+                kind = row.get('kind')
+                if kind == 'tool_end':
+                    actions = (actions + [row])[-8:]
+                elif kind == 'completion':
+                    count = (row.get('usage') or {}).get('completion_tokens')
+                    completions[row['index']] = count if type(count) is int else row.get('tokens', 0)
+                elif kind == 'stream':
+                    index = row['index']
+                    streamed[index] = streamed.get(index, 0) + 1
+                elif kind in ('repetition_diagnosis', 'recovery_message', 'test_fault_recovery'):
+                    repetitions.append(row)
+    tokens = sum(completions.get(i, streamed.get(i, 0)) for i in completions.keys() | streamed.keys())
+    return dict(reason=reason, phase=sample.get('phase', 'unknown'), tokens_used=tokens,
+                usage_source='aggregate' if not streamed.keys() - completions.keys() else 'streamed_partial',
+                last_actions=actions, repetitions=repetitions,
+                submission_exists=(grading or {}).get('submission_exists', False), check=grading)
+
+
 def monitor_process(command, cwd, logfile, runner, attempt_id, watchdog, progress,
                     route_health, notifier=None, poll=0.02, env=None):
     """Monitor an already-authorized argv (C code MUST use sandbox_command).
@@ -338,9 +468,13 @@ def monitor_process(command, cwd, logfile, runner, attempt_id, watchdog, progres
     Never wrap trusted Hermes in sandbox_command. Adapter owns launch allowlist.
     """
     attempt = runner.state()["attempts"][attempt_id]
+    root = Path(logfile).parent
+    config_path = root / 'config.json'
+    config = json.loads(config_path.read_text()) if config_path.exists() else {}
+    cell_policy = config.get('family') in ('P', 'C')
     runner.journal.append("watchdog_policy", attempt_id=attempt_id,
-                          window=watchdog.window, generation_ceiling=watchdog.ceiling)
-    workspace = Path(logfile).parent / 'workspaces'
+                          window=watchdog.window, runaway_backstop=RUNAWAY_BACKSTOP)
+    workspace = root / 'workspaces'
     def mtimes():
         result = {}
         for path in workspace.rglob('*'):
@@ -358,6 +492,7 @@ def monitor_process(command, cwd, logfile, runner, attempt_id, watchdog, progres
         runner.journal.append("actor", attempt_id=attempt_id, pid=process.pid,
                               logfile=str(logfile))
         previous_cpu, previous_size = 0.0, os.fstat(output.fileno()).st_size
+        started = time.monotonic()
         try:
             while process.poll() is None:
                 poll_started = time.monotonic()
@@ -381,24 +516,42 @@ def monitor_process(command, cwd, logfile, runner, attempt_id, watchdog, progres
                 cpu = sum(processes[pid][1] for pid in pids if pid in processes)
                 size = os.fstat(output.fileno()).st_size
                 current_mtimes = mtimes()
-                reason = watchdog.observe(**sample, worker_progress=(
+                observed = dict(sample)
+                if cell_policy:
+                    # The synchronous broker diagnoses every completed tool, without
+                    # polling latency or a second independent repetition counter.
+                    observed.pop('tool', None)
+                reason = watchdog.observe(**observed, worker_progress=(
                     cpu != previous_cpu or size != previous_size or current_mtimes != previous_mtimes))
+                if cell_policy and sample.get('counters', {}).get('generated_tokens', 0) >= RUNAWAY_BACKSTOP:
+                    reason = 'runaway_backstop'
                 previous_cpu, previous_size, previous_mtimes = cpu, size, current_mtimes
                 runner.journal.append("progress", attempt_id=attempt_id, **sample)
                 if reason:
                     runner.journal.append('watchdog_stop', attempt_id=attempt_id, reason=reason,
                                           idle_seconds=watchdog.clock() - watchdog.changed)
                     cancel_tree(process)
+                    if cell_policy:
+                        candidates = list(workspace.glob('workspace-*'))
+                        submitted = (candidates[0] if len(candidates) == 1 else root / 'missing') / (
+                            'ledger.py' if config['family'] == 'C' else 'plan.json')
+                        grading = grade_submission(root, config, submitted)
+                        evidence = cell_evidence(root, sample, reason, grading)
+                        outcome = 'model_failure' if reason == 'runaway_backstop' else 'test_fault'
+                        result = dict(outcome=outcome, returncode=process.returncode, **evidence)
+                        (root / 'cell-end.json').write_text(json.dumps(result, indent=2) + '\n')
+                        (root / 'worker-result.json').write_text(json.dumps(dict(
+                            status='completed', reason=reason, grading=grading, evidence=evidence)) + '\n')
+                        runner.outcome(attempt_id, outcome, **evidence)
+                        return result
                     try:
                         healthy = route_health(attempt["route"])
                     except Exception as exc:
                         healthy = None
                         runner.journal.append("health_error", attempt_id=attempt_id, error=str(exc))
                     outcome = "test_fault"
-                    if reason == "generation_ceiling" or healthy is True and reason == "repeated_noop":
-                        outcome = "model_failure"
                     runner.outcome(attempt_id, outcome, reason=reason, route_healthy=healthy,
-                                   logfile=str(logfile), censored=reason == "generation_ceiling")
+                                   logfile=str(logfile), censored=False)
                     if notifier:
                         notifier.send("fault/stall", attempt_id=attempt_id, reason=reason)
                     return {"outcome": outcome, "reason": reason, "returncode": process.returncode}
