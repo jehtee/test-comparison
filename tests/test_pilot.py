@@ -17,11 +17,15 @@ class PilotTests(unittest.TestCase):
 
     def test_six_reviewed_setups(self):
         self.assertEqual(set(self.setups), set(ELIGIBLE))
-        self.assertEqual(sum(v['status'] == 'inconclusive' for v in self.setups.values()), 2)
-        for row in self.setups.values():
+        self.assertEqual(sum(v['status'] == 'inconclusive' for v in self.setups.values()), 3)
+        retuned = {'TensorFold/Laguna-S-2.1-MLX-4bit',
+                   'mlx-community/Qwen3.8-27B-4bit', 'mlx-community/gemma-4-31b-it-4bit'}
+        for model, row in self.setups.items():
             self.assertGreaterEqual(row['tokens_per_second'], 15)
             self.assertEqual(set(row['setup']), {'context', 'thinking', 'sampling', 'session', 'subagents'})
-            self.assertEqual(row['tuning_run_id'], 'tuning-20261130T033740-streamed-usage')
+            self.assertEqual(row['tuning_run_id'],
+                             'retune-no-greedy-thinking-20261130T1714' if model in retuned
+                             else 'tuning-20261130T033740-streamed-usage')
 
     def test_smoke_uses_same_path_with_disjoint_pilot_seeds(self):
         full = selection('pilot', self.setups)
