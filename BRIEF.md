@@ -42,13 +42,13 @@ The sponsor checks the design against each of these before any scored run.
 6. **Every run is classified, with its evidence kept.** A run ends as a pass, a model failure, or a test fault. Test faults are fixed and the run is redone. A test fault never counts against a model.
 7. **Three runs per task per model.** A gap between two models counts only if it's larger than each model's own spread across its runs.
 8. **There's more than one kind of work.** At least planning from a spec and writing code. The results show whether the kinds of work rank the models in the same order. If they don't, report that rather than forcing a single ranking.
-9. **Nothing stops or waits silently.** A stalled run is detected by lack of progress, not by a fixed clock. One model's failure never halts the round. The owner is told when a round ends or stops, without having to ask.
+9. **Nothing stops or waits silently.** A stalled run is detected by lack of progress, not by a fixed clock. When a model repeats itself without progress, the runner rules out a test fault, tells the model what it is repeating, and lets it go on; after three failed recoveries the run is a model failure. One model's failure never halts the round. The owner is told when a round ends or stops, without having to ask.
 10. **A full round fits in about two days.**
 11. **One change per round.** Before a round runs, it states what it must show.
 
 ## Ranking
 
-Models are ranked first on their scores from the checks. Speed only breaks ties.
+Each run of a task level has 15 minutes, the same for every model. A level ends as a pass as soon as its check passes, and a level not passed within the 15 minutes is failed. Models are ranked on their scores from the checks; speed otherwise only breaks ties. Results show each model's actual time and its median time per level.
 
 ## Deliverables
 
