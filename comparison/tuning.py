@@ -2,7 +2,7 @@
 
 The entry gate is final. A manifest supplies the six admitted routes, explicit
 constructor options and direct-probe mappings.
-Unsupported dimensions remain unchanged and are disclosed. Every trial has a
+Unsupported dimensions remain unchanged and are disclosed. Every trial
 uses the shared 300,000 completion-token runaway backstop, including thinking.
 Generation is not a search dimension. Backstop hits retain a submission check.
 No controls, reference-agent runs, pilot or sponsor adjudication occur here.
