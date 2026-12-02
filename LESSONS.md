@@ -10,6 +10,7 @@ What failed while building and running this test, why, and what works. Read this
 - **Qwen3.8-Flash-Next (model type qwen4_exp) won't load on MLX**; it runs on Ollama.
 - **Ollama's inkling reasons in hidden form.** Usage counts the hidden tokens, but little of it streams. A generation-ceiling hit can therefore look unsupported by the streamed count; judge it by wall time at the model's measured tokens/s.
 - **Thinking mode with greedy decoding (temperature 0) can loop without end.** Laguna (thinking on, temperature 0) wrote "Alright, I'm writing the code now" 249 times on clean coding level-1 material and never wrote code. With the same setup it had passed every tuning coding cell, and it passed C1 once in a check run. Model makers' guidance warns against this pairing. It's a setup fault, not a lack of ability: thinking-on setups use the model's recommended sampling (sponsor-ruling-greedy-thinking-20261130.md).
+- **Some models finish correct code, then keep going until the 100k ceiling.** In the repeat pilot, six coding cells hit the ceiling (Qwen3.8-27B C9/C11/C12/C14, KAT C15, qwen3.8-flash-next C8), yet their collected code passes every clause and test. Under DESIGN §8 a ceiling hit is a model failure, so those stand. They also drive the schedule: Qwen3.8-27B coding took 16 h. Whether to grade the workspace when a cell stops is the owner's call, and part of the resize decision.
 
 ## Engines and host (Adlerbot)
 
