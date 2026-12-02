@@ -141,7 +141,7 @@ def _grid(runs, live=True):
     return "".join(rows), summary, running
 
 
-def _family_cells(record, out, n_families=len(FAMILIES), live=True):
+def _family_cells(record, out, n_families=len(FAMILIES), live=True, times=None):
     cells, running = [], None
     for key, _ in FAMILIES:
         if out:
@@ -151,15 +151,21 @@ def _family_cells(record, out, n_families=len(FAMILIES), live=True):
         if run:
             running = (key,) + run
         runs = (record or {}).get(key) or []
+        timing = (times or {}).get(key, {})
+        seconds = timing.get('total')
+        if seconds is None and runs and all(r.get('seconds') is not None for r in runs):
+            seconds = sum(r['seconds'] for r in runs)
+        elapsed = _duration(seconds) + (' (live)' if live and (run or timing.get('running')) else '')
         if html_grid is None and runs:  # per-replicate records: one score per run
             lines = "".join(f"<div class=note>run {i}: {_e(r.get('score', '–'))}/{RUNGS} · "
                             f"{_e(LABEL.get(r.get('status'), r.get('status')))}"
                             + (f" · {_e(str(r['note'])[:90])}" if r.get("note") else "") + "</div>"
                             for i, r in enumerate(runs[:3], 1))
-            cells.append(f"<td>{lines}</td>")
+            cells.append(f"<td>{lines}<div class=note>{_e(elapsed)}</div></td>")
         elif html_grid is None:
             cells.append("<td class=na><b>not run</b></td>")
         else:
+            summary = f"{summary} · {elapsed}"
             cells.append(f"<td class='fam{' runcell' if run else ''}'>{html_grid}<div class=note>{_e(summary)}</div></td>")
     return cells, running
 
@@ -275,10 +281,38 @@ def pilot_records(cells):
     return records
 
 
+def regraded_pilot(cells):
+    """Use the reviewed outcome and its evidence, not the obsolete API error."""
+    outcomes = _load(REPO / 'results/repeat-pilot-regrade-20261202.json')
+    root = ARTIFACTS / PILOT / 'regrade-20261202'
+    evidence = {(c['model'], c['level']): c for c in _load(root / 'summary.json').get('cells', [])}
+    result = []
+    for original in cells:
+        cell = dict(original)
+        status = outcomes.get(cell['model'], {}).get(str(cell['level']))
+        if cell['family'] == 'C' and status is not None:
+            cell['status'] = status
+            entry = evidence.get((cell['model'], cell['level']), {})
+            record = _load(root / entry['trial'] / 'regrade.json') if entry else {}
+            grading = record.get('grading', {})
+            if record.get('preserved_stop'):
+                cell['reason'] = record.get('original_classification', {}).get('reason') or cell.get('reason', '')
+            elif grading.get('clause_results'):
+                clauses = grading['clause_results']
+                label = 'behaviour failure' if status == 'model_failure' else 'behaviour passed'
+                cell['reason'] = f"{label}: {grading['passed_clauses']}/{len(clauses)} clauses"
+                if grading.get('failed_tests'):
+                    cell['reason'] += '; failed checks: ' + ', '.join(grading['failed_tests'])
+            else:
+                cell['reason'] = grading.get('reason') or 'regraded coding outcome; detailed evidence unavailable'
+        result.append(cell)
+    return result
+
+
 def check_section(cells, old):
     if not cells:
         return '', None
-    old = {(c['model'], c['family'], c['level']): c for c in old}
+    old = {(c['model'], c['family'], c['level']): c for c in regraded_pilot(old)}
     done = sum(c['status'] not in ('queued', 'running') for c in cells)
     out = [f'<h2>Check of the new cell-end rules — {done} of {len(cells)} done</h2>',
            f'<p>{CHECK}. Separate from the completed pilot; no test fault may remain unfixed.</p>',
@@ -326,7 +360,7 @@ def journal_times(path, now=None):
             elif kind == 'retry':
                 cells[data['attempt_id']] = cells[data['cell_id']]
             elif kind == 'transition' and data['state'] == 'running':
-                starts[data['attempt_id']] = stamp
+                starts.setdefault(data['attempt_id'], stamp)
             elif kind == 'provisional' and data['attempt_id'] in starts:
                 attempt = data['attempt_id']
                 durations.setdefault(cells[attempt], []).append(max(0, stamp - starts.pop(attempt)))
@@ -344,7 +378,20 @@ def journal_times(path, now=None):
 def _duration(seconds):
     if seconds is None:
         return '—'
-    return f'{seconds / 60:.2f} min'
+    return f'{seconds / 3600:.1f} h' if seconds >= 3600 else f'{seconds / 60:.1f} min'
+
+
+def result_times(state):
+    """Keep pilot and scored clocks separate from the live cell-end check."""
+    paths = {'pilot': ARTIFACTS / PILOT / 'journal.jsonl'}
+    scored = sorted(ARTIFACTS.glob('*scored*/journal.jsonl'))
+    if scored:
+        paths['scored round'] = scored[-1]
+    current = (state.get('now') or {}).get('step')
+    if current in ('pilot', 'scored round') and state.get('journal'):
+        if current != 'pilot' or not paths['pilot'].exists():
+            paths[current] = Path(state['journal'])
+    return {step: journal_times(path) for step, path in paths.items()}
 
 
 def _timing_table(state):
@@ -378,6 +425,7 @@ def render():
     speeds, verdicts = gate_cells(state)
     tuning, pilot, scored = (state.get(k, {}) for k in ("tuning", "pilot", "scored"))
     steps = step_status(state, ops)
+    times = result_times(state)
     full_pilot = run_cells(PILOT)
     check = run_cells(CHECK)
     check_html, check_active = check_section(check, full_pilot)
@@ -460,14 +508,17 @@ def render():
             gate_body += f"<div class=note>{_e(v['reason'])}</div>"
         gate_css = "bad" if out_model else "ok" if v.get("verdict") == "in" else "na"
         st = setup_text((tuning.get(full) or {}).get("setup"))
-        row = [f"<td class=name><b>{_e(short)}</b><div class=note>{_e(full)}</div>"
-               + (f"<div class=note>Setup: {_e(st)}</div>" if st else "") + "</td>",
+        row = [f"<td class=name><b>{_e(short)}</b>"
+               + (f"<div class=note>{_e(st)}</div>" if st else "") + "</td>",
                f"<td class={gate_css}>{gate_body}</td>",
                _tuning_cell(tuning.get(full), out_model)]
         busy = False
         for step_name, records in (("Pilot", pilot), ("Scored round", scored)):
             key = "pilot" if step_name == "Pilot" else "scored round"
-            cells, run = _family_cells(records.get(full), out_model, live=steps[key].get("status") == "running")
+            family_times = {family: times.get(key, {}).get((full, letter), {})
+                            for family, letter in (('planning', 'P'), ('coding', 'C'))}
+            cells, run = _family_cells(records.get(full), out_model,
+                                      live=steps[key].get("status") == "running", times=family_times)
             row += cells
             if run:
                 busy, active = True, (step_name, short) + run
@@ -479,11 +530,14 @@ def render():
         out += rows_out
     out.append("<tr class=sep><td colspan=7>Reference models (not ranked)</td></tr>")
     for short, full in CONTROLS:
-        row = [f"<td class=name><b>{_e(short)}</b><div class=note>{_e(full)}</div></td>",
+        row = [f"<td class=name><b>{_e(short)}</b></td>",
                "<td class=na><b>n/a</b><div class=note>not gated</div></td>",
                "<td class=na><b>n/a</b><div class=note>default setup</div></td>",
                "<td class=na><b>n/a</b></td>", "<td class=na><b>n/a</b></td>"]
-        cells, run = _family_cells(scored.get(full), False)
+        family_times = {family: times.get('scored round', {}).get((full, letter), {})
+                        for family, letter in (('planning', 'P'), ('coding', 'C'))}
+        cells, run = _family_cells(scored.get(full), False,
+                                  live=steps['scored round'].get('status') == 'running', times=family_times)
         row += cells
         if run:
             active = ("Scored round", short) + run
