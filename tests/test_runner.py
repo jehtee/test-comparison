@@ -381,7 +381,9 @@ class RunnerTests(unittest.TestCase):
                                "results/gate-verdicts.json").read_text())
         with patch('comparison.page._load', side_effect=[{'scored': {model: {
                 'planning': [{'status': 'pass', 'score': 15, 'note': '<script>alert(1)</script>'}] * 3,
-                'coding': [{'status': 'pass', 'score': 15, 'note': '<img src=x onerror=alert(1)>'}] * 3}}}, {}, {}, verdicts]):
+                'coding': [{'status': 'pass', 'score': 15, 'note': '<img src=x onerror=alert(1)>'}] * 3}}}, {}, {}, verdicts]), \
+                patch('comparison.page.run_cells', return_value=[]), \
+                patch('comparison.page._timing_table', return_value=''):
             page = render()
         self.assertNotIn("<script>alert", page)
         self.assertNotIn("<img src=x", page)
