@@ -514,16 +514,22 @@ def skeleton_source(level):
     return "def _missing(clauses):\n    raise NotImplementedError(clauses)\n\n" + "".join(lines)
 
 
-def contract(level):
+def api_signatures(level, full=False):
+    """The cumulative API shown to submissions and enforced by the worker."""
     signatures = []
     for threshold, name, signature in OPERATIONS:
         if threshold > level:
             continue
         args = [arg for arg in signature.split(', ')
-                if not (arg.startswith('expires=') and level < 11)
-                and not (arg.startswith('expected=') and level < 6)
-                and not (arg.startswith('at=') and level < 14)]
-        signatures.append(f"- `{name}({', '.join(args)})`")
+                if full or (not (arg.startswith('expires=') and level < 11)
+                            and not (arg.startswith('expected=') and level < 6)
+                            and not (arg.startswith('at=') and level < 14))]
+        signatures.append((name, ', '.join(args)))
+    return signatures
+
+
+def contract(level):
+    signatures = [f"- `{name}({signature})`" for name, signature in api_signatures(level)]
     heading = f"# C{level}: frozen {VERSION} contract\n\n" + "\n".join(signatures)
     rules = '\n'.join(text for threshold, text in CONTRACT_RULES if threshold <= level)
     return (heading + "\n\nComplete the marked _missing sites; supplied code may also be edited.\n\n" +
@@ -635,12 +641,18 @@ if __name__ == "__main__":
             spec.loader.exec_module(module)
             factory = module.Ledger
             for name, signature in request["api"]:
-                namespace = {}
-                exec("def expected(self, " + signature + "): pass", namespace)
-                wanted = inspect.signature(namespace["expected"]).parameters.values()
-                actual = inspect.signature(getattr(factory, name)).parameters.values()
+                actual = list(inspect.signature(getattr(factory, name)).parameters.values())[1:]
                 shape = lambda ps: [(p.name, p.kind, p.default) for p in ps]
-                if shape(list(wanted)[1:]) != shape(list(actual)[1:]):
+                # The supplied full reference remains compatible, including reserve's
+                # future expires slot before expected at C6-C10.
+                for candidate in (signature, request["full_api"][name]):
+                    namespace = {}
+                    exec("def expected(self, " + candidate + "): pass", namespace)
+                    wanted = list(inspect.signature(namespace["expected"]).parameters.values())[1:]
+                    if (shape(wanted) == shape(actual[:len(wanted)]) and
+                            all(p.default is not inspect.Parameter.empty for p in actual[len(wanted):])):
+                        break
+                else:
                     raise ValueError("API signature mismatch: " + name)
         except Exception as exc:
             result = {"submission_error": type(exc).__name__}
@@ -672,7 +684,8 @@ def _worker(path, level, fixtures, worker, timeout) -> dict[str, Any]:
     start = time.perf_counter()
     try:
         p = subprocess.run([sys.executable, "-I", "-S", str(worker), str(path), str(level)],
-                           input=encoded(dict(fixtures=fixtures, api=[(n, sig) for t, n, sig in OPERATIONS if t <= level])),
+                           input=encoded(dict(fixtures=fixtures, api=api_signatures(level),
+                                              full_api=dict(api_signatures(level, full=True)))),
                            capture_output=True, timeout=timeout,
                            cwd=worker.parent)
     except subprocess.TimeoutExpired as exc:

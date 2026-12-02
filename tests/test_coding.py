@@ -197,6 +197,53 @@ class CodingTests(unittest.TestCase):
         self.assertEqual(result["class"], "model_failure")
         self.assertIn("C01", result["failed_tests"])
 
+    def test_c1_contract_signatures_and_optional_trailing_parameters(self):
+        bundle = self.root / "C1-signatures"
+        c.generate(1, bundle)
+        full = c.reference_source(1)
+        exact = full
+        for name, signature in c.api_signatures(1):
+            full_signature = next(sig for _, n, sig in c.OPERATIONS if n == name)
+            exact = exact.replace(f"def {name}(self, {full_signature}):",
+                                  f"def {name}(self, {signature}):\n        expires = expected = None")
+            self.assertIn(f"- `{name}({signature})`", c.contract(1))
+        cases = [
+            ("exact", exact, "pass"),
+            ("reference", full, "pass"),
+            ("broken", exact.replace("return capacity", "return -1"), "model_failure"),
+            ("optional", exact.replace("resource, capacity):", "resource, capacity, extra=None):"), "pass"),
+            ("required", exact.replace("resource, capacity):", "resource, capacity, extra):"), "model_failure"),
+            ("variadic", exact.replace("resource, capacity):", "resource, capacity, *extra):"), "model_failure"),
+            ("wrong-default", exact.replace("resource, capacity):", "resource, capacity=0):"), "model_failure"),
+            ("wrong-name", exact.replace("def release(self, reservation):", "def release(self, other):"), "model_failure"),
+        ]
+        for name, source, status in cases:
+            with self.subTest(name=name):
+                path = self.root / (name + "-C1.py")
+                path.write_text(source)
+                result = c.grade(path, 1, bundle)
+                self.assertEqual(result["class"], status, result)
+                if status == "pass" or name == "broken":
+                    self.assertNotIn("submission_error", result["stdout"])
+                else:
+                    self.assertIn("submission_error", result["stdout"])
+
+    def test_per_level_api_and_full_reference_at_thresholds(self):
+        for level in (5, 6, 10, 11, 13, 14):
+            with self.subTest(level=level):
+                worker = self.root / "threshold-worker.py"
+                worker.write_text(c.WORKER)
+                for full in (False, True):
+                    path = self.root / "threshold-api.py"
+                    methods = [f"    def {name}(self, {signature}): pass\n"
+                               for name, signature in c.api_signatures(level, full=full)]
+                    path.write_text("class Ledger:\n" + "".join(methods))
+                    result = c._worker(path, level, [], worker, 20)
+                    self.assertEqual(result.get("data"), {"outcomes": {}},
+                                     {k: v for k, v in result.items() if k != "stdout"})
+                for name, signature in c.api_signatures(level):
+                    self.assertIn(f"- `{name}({signature})`", c.contract(level))
+
     def test_signature_mismatch_rejected(self):
         path = self.root / "wrong-signature.py"
         path.write_text(c.reference_source(16).replace("def create(self, resource, capacity):",
