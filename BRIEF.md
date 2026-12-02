@@ -48,7 +48,7 @@ The sponsor checks the design against each of these before any scored run.
 
 ## Ranking
 
-Each run of a task level has 15 minutes, the same for every model. A level ends as a pass as soon as its check passes, and a level not passed within the 15 minutes is failed. Models are ranked on their scores from the checks; speed otherwise only breaks ties. Results show each model's actual time and its median time per level.
+No time limit decides a score: a fixed clock would favour fast models over good ones. A level ends as a pass as soon as its check passes. The only cap is a runaway backstop against endless loops, counted in tokens and the same for every model. Models are ranked first on their scores from the checks. Speed only breaks ties. Results show each model's actual time and its median time per level.
 
 ## Deliverables
 
