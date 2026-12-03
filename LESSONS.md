@@ -37,6 +37,7 @@ What failed while building and running this test, why, and what works. Read this
 - **Each stage draws seeds from its own base** (tuning, smoke, pilot, scored). A shared seed formula made the pilot repeat smoke instances.
 - **Don't mock `subprocess.run` on an imported shared module to suppress page rendering**: it also mocks real coding calibration and corrupts its evidence. Mock the renderer boundary, or render normally.
 - **Tuning writes `step4-status.md`; only an explicit freeze writes `results/setups.json`.** A retune that didn't freeze left the pilot on the old setups. A guard caught it.
+- **A change to shared runner behaviour updates or deletes the tests of the old behaviour in the same change.** The cell-end change left stale expectations and a timing-bound flake, so the full suite was red while the new path tests passed. The whole suite is green before any run.
 - **Build defensively, but not on every unknown.** Raising on every unexpected condition stopped the run again and again.
 
 ## Agents and tokens
