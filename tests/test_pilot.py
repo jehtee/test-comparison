@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from comparison import coding, planning
 from comparison.pilot import Pilot, SETUPS, grade, prepare, selection
-from comparison.tuning import ELIGIBLE, Tuning, dump
+from comparison.tuning import ELIGIBLE, Tuning, dump, fingerprint
 
 
 class PilotTests(unittest.TestCase):
@@ -45,6 +45,36 @@ class PilotTests(unittest.TestCase):
         pilot = {c['seed'] for c in selection('pilot', self.setups)}
         smoke = {c['seed'] for c in selection('smoke', self.setups, True)}
         self.assertFalse(pilot & smoke)
+
+    def test_scored_selection_count_and_run_major_order(self):
+        cells = selection('scored-test', self.setups, scored=True)
+        expected = [(replicate, model, family, level)
+                    for replicate in range(1, 4) for model in ELIGIBLE
+                    for family in ('P', 'C') for level in range(1, 17)]
+        self.assertEqual(len(cells), 576)
+        self.assertEqual([(c['replicate'], c['model'], c['family'], c['level'])
+                          for c in cells], expected)
+        self.assertEqual(len({c['cell_id'] for c in cells}), 576)
+        for cell in cells:
+            self.assertEqual(cell['round'], 'scored-test')
+            self.assertFalse(cell['control'])
+            self.assertEqual(cell['setup_hash'], fingerprint(self.setups[cell['model']]['setup']))
+
+    def test_scored_seeds_disjoint_from_other_stages(self):
+        scored = {c['seed'] for c in selection('scored-test', self.setups, scored=True)}
+        self.assertEqual(len(scored), 96)
+        other = {1701, 23017}  # Planning and coding defaults used by tuning.
+        for smoke in (False, True):
+            other.update(c['seed'] for c in selection('other', self.setups, smoke=smoke))
+        self.assertTrue(scored.isdisjoint(other))
+        self.assertEqual(min(scored), 2011001)
+        self.assertEqual(max(scored), 2013116)
+
+    def test_scored_rejects_partial_selection(self):
+        with self.assertRaisesRegex(Exception, 'full six-subject'):
+            selection('scored-test', self.setups, scored=True, smoke=True)
+        with self.assertRaisesRegex(Exception, 'full six-subject'):
+            selection('scored-test', self.setups, scored=True, subset=['inkling-2-mini:P1'])
 
     def test_shared_retry_records_fault_then_pass_once(self):
         from comparison.runner import Journal, Runner

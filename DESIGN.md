@@ -255,10 +255,10 @@ Turn off cross-run memory/caches that expose answers. Test this isolation.
 
 A persisted queue records round, model, family, level, replicate, setup hash,
 and attempt ID. Exactly three valid replicates are required for each task and
-model; each traverses all levels independently. Publish a fixed order: subjects
-in the table's order, then controls; within each model, replicates 1–3, each
-running P1–P16 then C1–C16. One local model serves at a time; no overlapping
-tuning and scoring. Controls use the same inputs, checks, and task budgets,
+model; each traverses all levels independently. Publish a fixed run-major order:
+replicates 1–3, each visiting eligible subjects in the table's order, running
+P1–P16 then C1–C16 per model; controls run separately. One local model serves
+at a time; no overlapping tuning and scoring. Controls use the same inputs, checks, and task budgets,
 with provider differences disclosed.
 
 State machine: queued -> loading -> ready -> running -> grading -> provisional

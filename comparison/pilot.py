@@ -1,6 +1,6 @@
-"""Frozen-setup pilot entry point; --smoke selects two cells of the same path.
+"""Frozen-setup entry point for pilot, smoke and scored rounds on the same path.
 
-No scored seeds, tuning, setup selection, ladder resizing or automatic restart.
+No tuning, setup selection, ladder resizing or automatic restart.
 The worker launcher is inherited from tuning and uses runner.py's monitor,
 watchdog, process cleanup and journal, unchanged.
 """
@@ -20,12 +20,13 @@ from comparison.workboard import ArtifactBoardChannel
 SETUPS = REPO / 'results/setups.json'
 
 
-def selection(round_id, setups, smoke=False, smoke_models=('TensorFold/Laguna-S-2.1-MLX-4bit',), subset=None):
+def selection(round_id, setups, smoke=False, smoke_models=('TensorFold/Laguna-S-2.1-MLX-4bit',), subset=None, scored=False):
+    if scored and (smoke or subset is not None):
+        raise TestFault('scored mode requires the full six-subject selection')
     cells = []
-    seed_base = 1810000 if smoke else 1910000
-    for model in (tuple(smoke_models) if smoke else ELIGIBLE):
-        # Sponsor's resize ruling: pilot one run, scored round still three.
-        for replicate in range(1, 2):
+    seed_base = 2010000 if scored else (1810000 if smoke else 1910000)
+    for replicate in range(1, 4 if scored else 2):
+        for model in (tuple(smoke_models) if smoke else ELIGIBLE):
             for family in ('P', 'C'):
                 for level in range(1, 2 if smoke else 17):
                     cell_id = f'{round_id}:{model}:{family}{level}:{replicate}'
@@ -111,8 +112,10 @@ def grade(root, cell):
 
 class Pilot(Tuning):
     """Reuse the real monitored launcher, without running any tuning logic."""
-    def __init__(self, root, setups, smoke=False, site_root=ARTIFACTS, smoke_models=('TensorFold/Laguna-S-2.1-MLX-4bit',), subset=None):
+    def __init__(self, root, setups, smoke=False, site_root=ARTIFACTS, smoke_models=('TensorFold/Laguna-S-2.1-MLX-4bit',), subset=None, scored=False):
         self.root, self.setups, self.smoke, self.site_root = Path(root), setups, smoke, Path(site_root)
+        self.scored = scored
+        self.label = 'Scored' if scored else ('Pilot smoke' if smoke else 'Pilot')
         self.subset = subset
         self.smoke_models = tuple(smoke_models)
         self.journal = Journal(self.root / 'journal.jsonl')
@@ -125,11 +128,11 @@ class Pilot(Tuning):
         if any(self.root.iterdir()):
             raise TestFault('pilot artifact directory must be new or empty')
         dump(self.root / 'setups.json', self.setups)
-        cells = selection(self.root.name, self.setups, self.smoke, self.smoke_models, self.subset)
+        cells = selection(self.root.name, self.setups, self.smoke, self.smoke_models, self.subset, scored=self.scored)
         self.runner.enqueue(cells)
         for index, cell in enumerate(cells):
             prepare(self.root / f'trial-{index:04}', cell, self.setups[cell['model']]['setup'])
-        dump(self.root / 'manifest.json', {'smoke': self.smoke, 'cells': cells,
+        dump(self.root / 'manifest.json', {'smoke': self.smoke, 'scored': self.scored, 'cells': cells,
                                           'setups_sha256': fingerprint(self.setups)})
         self.publish('queued')
 
@@ -141,7 +144,7 @@ class Pilot(Tuning):
             row.append(dict(status=cell.get('outcome', cell['state']), score=None,
                 note=f"{cell['family']}{cell['level']} replicate {cell['replicate']}; seed {cell['seed']}",
                 attempt_id=cell['attempt_id']))
-        label = 'Pilot smoke' if self.smoke else 'Pilot'
+        label = self.label
         model = self.current['model'] if self.current else ('TensorFold/Laguna-S-2.1-MLX-4bit' if self.smoke else 'all six subjects')
         update_site('pilot', status, label + ': ' + status, model=model,
             journal=self.journal.path, pilot=records, root=self.site_root,
@@ -154,12 +157,13 @@ class Pilot(Tuning):
 
     def execute(self):
         manifest = json.loads((self.root / 'manifest.json').read_text())
-        if manifest['smoke'] != self.smoke or manifest['setups_sha256'] != fingerprint(self.setups):
+        if (manifest['smoke'] != self.smoke or manifest.get('scored', False) != self.scored
+                or manifest['setups_sha256'] != fingerprint(self.setups)):
             raise TestFault('prepared pilot setup or selection changed')
         if any(c['state'] != 'queued' for c in self.runner.state()['cells'].values()):
             raise TestFault('pilot already started; no automatic seed retry or restart')
         self.publish()
-        self.notify('start', 'Pilot smoke starting' if self.smoke else 'Pilot starting')
+        self.notify('start', self.label + ' starting')
         indices = {cell['cell_id']: index for index, cell in enumerate(manifest['cells'])}
 
         def run_cell(cell):
@@ -212,15 +216,17 @@ class Pilot(Tuning):
         self.runner.retry_faults(run_cell)
         outcomes = [c['outcome'] for c in self.runner.state()['cells'].values()]
         dump(self.root / 'summary.json', {'outcomes': outcomes, 'smoke': self.smoke,
-            'calibration_approved': False, 'next': 'sponsor review; no automatic full pilot or scored run'})
+            'scored': self.scored, 'calibration_approved': False, 'next': 'sponsor review; no automatic next round'})
         self.publish('blocked' if 'test_fault' in outcomes else 'provisional complete')
-        self.notify('end', 'Pilot smoke complete; review required' if self.smoke else 'Pilot complete; review required')
+        self.notify('end', self.label + ' complete; review required')
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--artifacts', required=True, type=Path)
-    parser.add_argument('--smoke', action='store_true')
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument('--smoke', action='store_true')
+    modes.add_argument('--scored', action='store_true')
     parser.add_argument('--smoke-models', nargs='+', default=['TensorFold/Laguna-S-2.1-MLX-4bit'],
                         help='models for --smoke (each runs P1 and C1)')
     parser.add_argument('--cells', nargs='+', help='chosen cells as MODEL:P1 or MODEL:C1; original pilot seeds')
@@ -238,7 +244,7 @@ def main():
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise SystemExit('another runner holds the inference lock')
-        pilot = Pilot(root, setups, args.smoke, smoke_models=args.smoke_models, subset=args.cells)
+        pilot = Pilot(root, setups, args.smoke, smoke_models=args.smoke_models, subset=args.cells, scored=args.scored)
         if not args.prepared:
             pilot.initialize()
         if not args.prepare_only:
