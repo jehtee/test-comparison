@@ -190,7 +190,7 @@ class RunnerTests(unittest.TestCase):
         observations = [e['time'] for e in self.journal.read() if e['kind'] == 'progress']
         self.assertGreaterEqual(observations[-1] - observations[0], 20)
 
-    def test_sigstopped_worker_stalls_within_window_plus_poll(self):
+    def test_sigstopped_worker_stalls_after_inactivity_window(self):
         watch, poll = Watchdog(None, window=0.4), 0.1
         cell = self.one()
         result = monitor_process(
@@ -200,7 +200,14 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(result['reason'], 'inactivity')
         stopped = next(e['data'] for e in self.journal.read() if e['kind'] == 'watchdog_stop')
         self.assertGreaterEqual(stopped['idle_seconds'], watch.window)
-        self.assertLessEqual(stopped['idle_seconds'], watch.window + poll)
+
+    def test_inactivity_boundary_uses_injected_clock(self):
+        now = [0.0]
+        watch = Watchdog(None, clock=lambda: now[0], window=4)
+        now[0] = 3.0
+        self.assertIsNone(watch.observe('tool'))
+        now[0] = 4.0
+        self.assertEqual(watch.observe('tool'), 'inactivity')
 
     def test_workspace_mtime_is_liveness(self):
         workspace = self.root / 'workspaces'
