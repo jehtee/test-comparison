@@ -17,6 +17,7 @@ Inputs, all optional except the gate record:
 import datetime as dt
 import html
 import json
+import os
 import re
 from pathlib import Path
 from typing import Any
@@ -35,8 +36,6 @@ MODELS = [  # brief order; short name, full name
     ("Qwen3.8-Flash-Next", "qwen3.8-flash-next:125b-mlx"),
 ]
 CONTROLS = [("Sonnet", "claude-sonnet-5-5"), ("Terra", "gpt-6.1-terra")]
-PILOT = 'repeat-pilot-retuned-20261130T1757'
-CHECK = 'cellend-check-20261202T1358'
 STEPS = ["design", "build and checks", "initial gate", "tuning", "pilot",
          "cell-end check", "scored round", "findings"]
 FAMILIES = [("planning", "Planning"), ("coding", "Coding")]
@@ -166,7 +165,26 @@ def _family_cells(record, out, n_families=len(FAMILIES), live=True, times=None):
             cells.append("<td class=na><b>not run</b></td>")
         else:
             summary = f"{summary} · {elapsed}"
-            cells.append(f"<td class='fam{' runcell' if run else ''}'>{html_grid}<div class=note>{_e(summary)}</div></td>")
+            details = []
+            if any(r.get('seconds') is not None for r in runs):
+                for rep in sorted({int(m.group(3)) for r in runs
+                                   if (m := CELL_RE.search(str(r.get('note', ''))))}):
+                    group = [r for r in runs if (m := CELL_RE.search(str(r.get('note', ''))))
+                             and int(m.group(3)) == rep]
+                    finished = [r for r in group if r['status'] in ('pass', 'model_failure', 'test_fault')]
+                    passed = sum(r['status'] == 'pass' for r in finished)
+                    seconds = sum(r.get('seconds') or 0 for r in group
+                                  if live or r['status'] != 'running')
+                    text = f"run {rep}: {len(finished)}/{len(group)} done · {passed} passed · score {passed}/{RUNGS}"
+                    if len(finished) != len(group):
+                        text += ' so far'
+                    text += f' · {_duration(seconds)}'
+                    current = next((r for r in group if r['status'] == 'running'), None) if live else None
+                    if current:
+                        text += f" · {current['note']} · {_duration(current['seconds'])} elapsed (live)"
+                    details.append(f'<div class=note>{_e(text)}</div>')
+            cells.append(f"<td class='fam{' runcell' if run else ''}'>{html_grid}<div class=note>{_e(summary)}</div>"
+                         + ''.join(details) + '</td>')
     return cells, running
 
 
@@ -214,6 +232,89 @@ def step_status(state, ops):
         if steps[name].get("status") == "running" and current and name != current:
             steps[name]["status"] = "stopped"  # superseded run; only the current step is live
     return steps
+
+
+def discover_runs():
+    """Classify manifests, including older manifests without an explicit kind.
+
+    A full single-replicate ladder is a pilot; a selected subset is a check.
+    Directory names are identifiers, not a source of stage semantics.
+    """
+    runs = []
+    for path in ARTIFACTS.glob('*/manifest.json'):
+        manifest = _load(path)
+        cells = manifest.get('cells', [])
+        if not cells:
+            continue
+        kind = manifest.get('kind')
+        if kind not in ('pilot', 'check', 'scored'):
+            ladders = {}
+            for cell in cells:
+                ladders.setdefault((cell['model'], cell['family'], cell['replicate']), set()).add(cell['level'])
+            kind = ('scored' if manifest.get('scored') else
+                    'pilot' if not manifest.get('smoke') and
+                    all(levels == set(range(1, RUNGS + 1)) for levels in ladders.values()) else 'check')
+        runs.append(dict(name=path.parent.name, kind=kind, cells=run_cells(path.parent.name),
+                         created=path.stat().st_mtime, root=path.parent))
+    return sorted(runs, key=lambda r: (r['created'], r['name']))
+
+
+def runner_alive():
+    try:
+        pid = int((ARTIFACTS / 'runner.pid').read_text().strip())
+        if pid <= 0:
+            return False
+        os.kill(pid, 0)
+        return True
+    except PermissionError:
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+def live_status(state, runs):
+    steps = step_status(state, {})
+    for name in STEPS:
+        steps[name].pop('note', None)  # prose in cached page state is not a ruling
+        if steps[name].get('status') == 'running':
+            steps[name]['status'] = 'stopped'
+    for name in ('pilot', 'cell-end check', 'scored round'):
+        steps[name] = {'status': 'not started'}
+    labels = {'pilot': 'pilot', 'check': 'cell-end check', 'scored': 'scored round'}
+    latest = runs[-1] if runs else None
+    alive = runner_alive() if latest else False
+    for run in runs:
+        step = labels[run['kind']]
+        cells = run['cells']
+        complete = bool(cells) and all(c['status'] not in ('queued', 'running') for c in cells)
+        status = 'done' if complete else 'running' if run is latest and alive else 'stopped'
+        steps[step] = dict(status=status, when=dt.datetime.fromtimestamp(
+            max((c.get('finished', 0) for c in cells), default=0), dt.timezone.utc).isoformat())
+        # Frozen setups and a run establish that the prerequisite build/gate/tuning stages happened.
+        for name in STEPS[:4]:
+            steps[name]['status'] = 'done'
+    now = 'nothing is running'
+    if latest:
+        cells = latest['cells']
+        done = sum(c['status'] not in ('queued', 'running') for c in cells)
+        reps = max(c['replicate'] for c in cells)
+        active = next((c for c in cells if c['status'] == 'running'), None) if alive else None
+        progress = f"{done} of {len(cells)} done"
+        if active:
+            short = next((s for s, f in MODELS + CONTROLS if f == active['model']), active['model'])
+            family = 'Planning' if active['family'] == 'P' else 'Coding'
+            now = (f"{labels[latest['kind']]} {latest['name']}: {short}, {family} level {active['level']}, "
+                   f"replicate {active['replicate']} — {_duration(active['seconds'])} elapsed; "
+                   f"{progress}; run {active['replicate']} of {reps}")
+        else:
+            now = f"{latest['name']}: {progress}; " + ('complete' if done == len(cells) else
+                   'waiting for the next cell' if alive else 'stopped (runner not alive)')
+    done_steps = [(n, s) for n, s in steps.items() if s.get('status') == 'done']
+    last = max(done_steps, key=lambda d: _stamp(d[1].get('when'))) if done_steps else None
+    current = labels[latest['kind']] if latest else None
+    start = STEPS.index(current) + (steps[current]['status'] in ('running', 'done')) if current else 0
+    nxt = next((n for n in STEPS[start:] if steps[n].get('status') != 'done'), '—')
+    return steps, now, last, nxt
 
 
 def run_cells(name, now=None):
@@ -268,8 +369,8 @@ def run_cells(name, now=None):
     return list(latest.values())
 
 
-def pilot_records(cells):
-    regrade = _load(REPO / 'results/repeat-pilot-regrade-20261202.json')
+def pilot_records(cells, regrade=True):
+    regrade = _load(REPO / 'results/repeat-pilot-regrade-20261202.json') if regrade else {}
     records = {}
     for cell in cells:
         status = cell['status']
@@ -277,14 +378,18 @@ def pilot_records(cells):
             status = regrade.get(cell['model'], {}).get(str(cell['level']), status)
         family = 'planning' if cell['family'] == 'P' else 'coding'
         records.setdefault(cell['model'], {}).setdefault(family, []).append(
-            dict(status=status, note=f"{cell['family']}{cell['level']} replicate {cell['replicate']}"))
+            dict(status=status, seconds=cell.get('seconds'),
+                 note=f"{cell['family']}{cell['level']} replicate {cell['replicate']}"))
     return records
 
 
-def regraded_pilot(cells):
+def regraded_pilot(cells, name=None):
     """Use the reviewed outcome and its evidence, not the obsolete API error."""
     outcomes = _load(REPO / 'results/repeat-pilot-regrade-20261202.json')
-    root = ARTIFACTS / PILOT / 'regrade-20261202'
+    roots = sorted((ARTIFACTS / name).glob('regrade-*')) if name else []
+    if name and not roots:
+        return cells  # a historical ruling cannot change a different pilot
+    root = roots[-1] if roots else ARTIFACTS / 'no-regrade-evidence'
     evidence = {(c['model'], c['level']): c for c in _load(root / 'summary.json').get('cells', [])}
     result = []
     for original in cells:
@@ -309,13 +414,13 @@ def regraded_pilot(cells):
     return result
 
 
-def check_section(cells, old):
+def check_section(cells, old, name='', pilot_name=None):
     if not cells:
         return '', None
-    old = {(c['model'], c['family'], c['level']): c for c in regraded_pilot(old)}
+    old = {(c['model'], c['family'], c['level']): c for c in regraded_pilot(old, pilot_name)}
     done = sum(c['status'] not in ('queued', 'running') for c in cells)
     out = [f'<h2>Check of the new cell-end rules — {done} of {len(cells)} done</h2>',
-           f'<p>{CHECK}. Separate from the completed pilot; no test fault may remain unfixed.</p>',
+           f'<p>{_e(name)}. Separate from the completed pilot; no test fault may remain unfixed.</p>',
            '<table id=cell-end-check><tr><th>Model</th><th>Family and level</th><th>State</th>'
            '<th>Old pilot outcome and reason</th><th>New outcome and reason</th><th>Time</th></tr>']
     active = None
@@ -326,7 +431,7 @@ def check_section(cells, old):
         status = cell['status']
         state = 'running now' if status == 'running' else 'queued' if status == 'queued' else 'done'
         if status == 'running':
-            active = f"Cell-end check {CHECK}: {label} — {_duration(cell['seconds'])} elapsed since cell started"
+            active = f"Cell-end check {_e(name)}: {label} — {_duration(cell['seconds'])} elapsed since cell started"
         prior = old.get((cell['model'], cell['family'], cell['level']), {})
         before = f"{prior.get('status', 'unknown')} — {prior.get('reason', 'no recorded reason')}"
         after = (f"{status} — {cell['reason']}" if state == 'done'
@@ -381,23 +486,17 @@ def _duration(seconds):
     return f'{seconds / 3600:.1f} h' if seconds >= 3600 else f'{seconds / 60:.1f} min'
 
 
-def result_times(state):
-    """Keep pilot and scored clocks separate from the live cell-end check."""
-    paths = {'pilot': ARTIFACTS / PILOT / 'journal.jsonl'}
-    scored = sorted(ARTIFACTS.glob('*scored*/journal.jsonl'))
-    if scored:
-        paths['scored round'] = scored[-1]
-    current = (state.get('now') or {}).get('step')
-    if current in ('pilot', 'scored round') and state.get('journal'):
-        if current != 'pilot' or not paths['pilot'].exists():
-            paths[current] = Path(state['journal'])
-    return {step: journal_times(path) for step, path in paths.items()}
+def result_times(state, runs=None):
+    """Read clocks from the same manifests used for the result columns."""
+    latest = {run['kind']: run for run in (discover_runs() if runs is None else runs)}
+    return {label: journal_times(latest[kind]['root'] / 'journal.jsonl')
+            for kind, label in (('pilot', 'pilot'), ('scored', 'scored round')) if kind in latest}
 
 
-def _timing_table(state):
-    sources = [(p.parent.name, p) for p in sorted(ARTIFACTS.glob('*pilot*/journal.jsonl'))
-               if (cells := run_cells(p.parent.name))
-               and all(c['status'] not in ('queued', 'running') for c in cells)]
+def _timing_table(state, runs=None):
+    sources = [(run['name'], run['root'] / 'journal.jsonl')
+               for run in (discover_runs() if runs is None else runs) if run['kind'] == 'pilot'
+               and all(c['status'] not in ('queued', 'running') for c in run['cells'])]
     out = ['<h2>Pilot actual times</h2>',
            '<p class=facts>Cell time: running to classification, excluding model loading; '
            'includes failed attempts and grading. Only completed pilots are shown; '
@@ -424,29 +523,28 @@ def render():
     sizes = state.get("model_sizes", {})
     speeds, verdicts = gate_cells(state)
     tuning, pilot, scored = (state.get(k, {}) for k in ("tuning", "pilot", "scored"))
-    steps = step_status(state, ops)
-    times = result_times(state)
-    full_pilot = run_cells(PILOT)
-    check = run_cells(CHECK)
-    check_html, check_active = check_section(check, full_pilot)
+    runs = discover_runs()
+    latest = {run['kind']: run for run in runs}
+    steps, now, last, nxt = live_status(state, runs)
+    times = result_times(state, runs)
+    for run in latest.values():
+        for model, setup in _load(run['root'] / 'setups.json').items():
+            tuning[model] = dict(tuning.get(model, {}), **setup)
+    full_pilot = latest.get('pilot', {}).get('cells', [])
+    check = latest.get('check', {}).get('cells', [])
     if full_pilot:
-        pilot = pilot_records(full_pilot)
-        for name in STEPS[:5]:
-            steps[name]['status'] = 'done'
-        steps['pilot'].update(when=dt.datetime.fromtimestamp(max(c.get('finished', 0) for c in full_pilot), dt.timezone.utc).isoformat(),
-                             note="Full pilot done; failed its gates. Owner's 2026-12-02 decisions: end on pass, diagnose repetition, shared runaway backstop; short check then scored round.")
-    if check:
-        steps['cell-end check']['status'] = 'running' if any(c['status'] in ('queued', 'running') for c in check) else 'done'
-
-    done = [(n, s) for n, s in steps.items() if s.get("status") == "done"]
-    last = max(done, key=lambda d: _stamp(d[1].get("when"))) if done else None
-    now = ops.get("now") or "nothing is running"
-    nxt = ops.get("next") or next((n for n in STEPS if steps[n].get("status") != "done"), "")
-    if check:
-        nxt = 'Scored round: 3 runs, six subjects plus Sonnet and Terra controls, if the check passes'
-        now = check_active or ('Cell-end check: waiting for the next queued cell' if any(c['status'] == 'queued' for c in check)
-                               else 'Cell-end check complete; awaiting gate review')
-    check_now = now
+        pilot = pilot_records(full_pilot, regrade=any(latest['pilot']['root'].glob('regrade-*')))
+    if 'scored' in latest:
+        scored = pilot_records(latest['scored']['cells'], regrade=False)
+    # An abandoned journal cell must not retain a live clock/highlight.
+    for kind, run in latest.items():
+        step = {'pilot': 'pilot', 'check': 'cell-end check', 'scored': 'scored round'}[kind]
+        if steps[step]['status'] != 'running':
+            for cell in run['cells']:
+                if cell['status'] == 'running':
+                    cell.update(status='queued', seconds=None)
+    check_html, _ = check_section(check, full_pilot, latest.get('check', {}).get('name', ''),
+                                  latest.get('pilot', {}).get('name'))
     updated = dt.datetime.now().astimezone().strftime('%a %d %b %H:%M:%S %Z')
 
     out = ["<!doctype html><meta charset=utf-8><meta http-equiv=refresh content=30><meta name=viewport content='width=device-width,initial-scale=1'>",
@@ -548,23 +646,9 @@ def render():
             "<i class='sq run'></i> running now <i class='sq'></i> not run yet. "
             "Median is of three runs; a gap between two models counts only if it is larger than both spreads. "
             "A test fault never counts against a model; it is fixed and rerun.</p>"]
-    cur = state.get("now") or {}
-    if not active and cur.get("step") == "tuning" and steps["tuning"].get("status") == "running":
-        short = next((sn for sn, fn in MODELS if fn == cur.get("model")), cur.get("model", ""))
-        job = str(cur.get("job", "")).rsplit("/", 1)[-1].split(":")[0]
-        m = re.match(r"(holdout|search)-(\d+)-(\w+-\w+)", job)
-        what = (f"{'holdout' if m.group(1) == 'holdout' else 'search'} task {m.group(3)}, setup {m.group(2)}"
-                if m else job)
-        since = _when(cur.get("since"))
-        now = f"Tuning: {short}, {what}" + (f" (since {since})" if since else "")
-    if active:
-        step_name, short, fam, _letter, rung, rep = active
-        since = _when((state.get("now") or {}).get("since"))
-        now = (f"{step_name}: {short}, {fam} level {rung} of {RUNGS}" + (f", run {rep} of 3" if step_name != "Pilot" else "")
-               + (f" (step running since {since})" if since else ""))
     out.append(check_html)
-    out.append(_timing_table(state))
-    return "\n".join(out).replace("@@NOW@@", _e(check_now if check else now))
+    out.append(_timing_table(state, runs))
+    return "\n".join(out).replace("@@NOW@@", _e(now))
 
 
 def main():

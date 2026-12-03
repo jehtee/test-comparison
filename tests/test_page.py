@@ -12,7 +12,7 @@ class PageTests(unittest.TestCase):
     def test_durable_cell_clock_and_separate_check(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            run = root / page.CHECK
+            run = root / 'arbitrary-check'
             run.mkdir()
             cells = [dict(attempt_id=str(i), cell_id=str(i), model='model',
                           family='C', level=i + 1, replicate=1) for i in range(3)]
@@ -28,7 +28,7 @@ class PageTests(unittest.TestCase):
                            data=dict(attempt_id='1', state='running'))]
             (run / 'journal.jsonl').write_text('\n'.join(map(json.dumps, events)) + '\n{')
             with patch.object(page, 'ARTIFACTS', root):
-                result = page.run_cells(page.CHECK, now=150)
+                result = page.run_cells('arbitrary-check', now=150)
             self.assertEqual([c['status'] for c in result], ['pass', 'running', 'queued'])
             self.assertEqual(result[1]['seconds'], 120)
             html, active = page.check_section(result, result)
@@ -120,7 +120,7 @@ class PageTests(unittest.TestCase):
                   'scored round': {(m, f): dict(total=180) for m in (model, control) for f in ('P', 'C')}}
         with patch.object(page, '_load', side_effect=lambda p: state if p.name == 'site-state.json' else {}), \
                 patch.object(page, 'gate_cells', return_value=({}, {page.MODELS[1][1]: dict(verdict='out')})), \
-                patch.object(page, 'run_cells', return_value=[]), \
+                patch.object(page, 'discover_runs', return_value=[]), \
                 patch.object(page, 'result_times', return_value=clocks), \
                 patch.object(page, '_timing_table', return_value=''):
             text = page.render()
@@ -137,10 +137,104 @@ class PageTests(unittest.TestCase):
     def test_result_times_do_not_use_check_journal(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            scored = root / 'scored-round-20261203' / 'journal.jsonl'
-            scored.parent.mkdir()
-            scored.touch()
-            with patch.object(page, 'ARTIFACTS', root), patch.object(page, 'journal_times', return_value={}) as timing:
-                page.result_times(dict(now=dict(step='cell-end check'), journal=str(root / page.CHECK / 'journal.jsonl')))
-            self.assertEqual([call.args[0] for call in timing.call_args_list],
-                             [root / page.PILOT / 'journal.jsonl', scored])
+            pilot = root / 'a' / 'journal.jsonl'
+            scored = root / 'b' / 'journal.jsonl'
+            runs = [dict(kind=kind, root=path.parent) for kind, path in
+                    [('pilot', pilot), ('check', root / 'c' / 'journal.jsonl'), ('scored', scored)]]
+            with patch.object(page, 'journal_times', return_value={}) as timing:
+                page.result_times({}, runs)
+            self.assertEqual([call.args[0] for call in timing.call_args_list], [pilot, scored])
+
+    def make_run(self, root, name, cells, done=0, active=False, **manifest):
+        run = root / name
+        run.mkdir()
+        (run / 'manifest.json').write_text(json.dumps(dict(cells=cells, **manifest)))
+        events = [dict(kind='queue', timestamp=1, data=dict(cells=cells))]
+        for index, cell in enumerate(cells[:done + int(active)]):
+            events.append(dict(kind='transition', timestamp=10 + index * 120,
+                               data=dict(attempt_id=cell['attempt_id'], state='running')))
+            if index < done:
+                events.append(dict(kind='provisional', timestamp=70 + index * 120,
+                                   data=dict(attempt_id=cell['attempt_id'], outcome='pass')))
+        (run / 'journal.jsonl').write_text('\n'.join(map(json.dumps, events)) + '\n{')
+        return run
+
+    def scored_cells(self):
+        models = [full for _, full in page.MODELS[:4]] + [full for _, full in page.CONTROLS]
+        return [dict(cell_id=f'{model}:{family}:{level}:{rep}',
+                     attempt_id=f'{model}:{family}:{level}:{rep}:1', model=model,
+                     family=family, level=level, replicate=rep)
+                for rep in range(1, 4) for model in models for family in ('P', 'C')
+                for level in range(1, 17)]
+
+    def test_live_scored_run_ignores_stale_page_state_and_older_scored(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cells = self.scored_cells()
+            self.make_run(root, 'old', cells, done=len(cells), scored=True)
+            run = self.make_run(root, 'unrelated-name', cells, done=31, active=True, scored=True)
+            import os
+            os.utime(root / 'old' / 'manifest.json', (1, 1))
+            (root / 'runner.pid').write_text(str(os.getpid()))
+            (root / 'site-state.json').write_text(json.dumps(dict(
+                now=dict(step='pilot'), steps={'pilot': dict(status='running', note='obsolete note')})))
+            (root / 'ops-status.json').write_text(json.dumps(dict(now='obsolete now', next='obsolete next')))
+            (run / 'setups.json').write_text(json.dumps({cells[0]['model']: dict(
+                setup=dict(context=dict(context_length=8192)))}))
+            with patch.object(page, 'ARTIFACTS', root):
+                text = page.render()
+            self.assertIn("class='running'>● scored round", text)
+            self.assertIn('scored round unrelated-name: Laguna-S-2.1, Coding level 16, replicate 1', text)
+            self.assertRegex(text, r'elapsed; 31 of 576 done; run 1 of 3')
+            self.assertIn('16/48 done · 16 passed', text)
+            self.assertIn('run 1: 15/16 done · 15 passed · score 15/16 so far', text)
+            self.assertIn('run 2: 0/16 done', text)
+            self.assertIn('C16 replicate 1', text)
+            self.assertIn('elapsed (live)', text)
+            self.assertIn('context 8K', text)
+            self.assertNotIn('obsolete', text)
+            self.assertIn('<b>Next:</b> findings', text)
+
+    def test_finished_scored_run_and_dead_pid(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cells = self.scored_cells()
+            self.make_run(root, 'finished', cells, done=len(cells), scored=True)
+            (root / 'runner.pid').write_text('0')
+            with patch.object(page, 'ARTIFACTS', root):
+                text = page.render()
+            self.assertIn("class='done'>✓ scored round", text)
+            self.assertIn('576 of 576 done; complete', text)
+            self.assertIn('<b>Last finished:</b> scored round', text)
+            self.assertIn('run 3: 16/16 done · 16 passed · score 16/16', text)
+            self.assertNotIn('elapsed (live)', text)
+
+    def test_dead_runner_does_not_claim_live_cell_or_complete_partial_run(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.make_run(root, 'partial', self.scored_cells(), done=1, active=True, scored=True)
+            (root / 'runner.pid').write_text('0')
+            with patch.object(page, 'ARTIFACTS', root):
+                text = page.render()
+            self.assertIn('1 of 576 done; stopped (runner not alive)', text)
+            self.assertNotIn("class='running'>● scored round", text)
+            self.assertNotIn('elapsed (live)', text)
+            self.assertNotIn("class='fam runcell'", text)
+
+    def test_legacy_pilot_and_subset_check_discovered_without_run_names(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cells = self.scored_cells()[:32]
+            pilot = self.make_run(root, 'first', cells, done=len(cells), smoke=False)
+            self.make_run(root, 'second', cells[:2], done=1, active=True, smoke=False)
+            import os
+            os.utime(pilot / 'manifest.json', (1, 1))
+            (root / 'runner.pid').write_text(str(os.getpid()))
+            with patch.object(page, 'ARTIFACTS', root):
+                text = page.render()
+            self.assertIn("class='done'>✓ pilot", text)
+            self.assertIn("class='running'>● cell-end check", text)
+            self.assertIn('cell-end check second: Laguna-S-2.1, Planning level 2, replicate 1', text)
+            self.assertIn('<b>Next:</b> scored round', text)
+            self.assertIn('<b>Last finished:</b> pilot', text)
+            self.assertIn('16/16 done', text)
