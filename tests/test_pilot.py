@@ -77,6 +77,53 @@ class PilotTests(unittest.TestCase):
         with self.assertRaisesRegex(Exception, 'full six-subject'):
             selection('scored-test', self.setups, scored=True, subset=['inkling-2-mini:P1'])
 
+    def test_scored_subject_filter_preserves_full_ladder_and_seeds(self):
+        model = 'qwen4:35b-a3b-nvfp4'
+        cells = selection('scored-20261202T1858', self.setups, scored=True, subjects=[model])
+        original = selection('scored-20261202T1858', self.setups, scored=True)
+        self.assertEqual(len(cells), 96)
+        self.assertEqual({c['model'] for c in cells}, {model})
+        self.assertEqual([(c['family'], c['level'], c['replicate'], c['seed']) for c in cells],
+                         [(c['family'], c['level'], c['replicate'], c['seed'])
+                          for c in original if c['model'] == ELIGIBLE[0]])
+        self.assertTrue(all(c['round'] == 'scored-20261202T1858' and
+                            c['setup_hash'] == fingerprint(self.setups[model]['setup']) for c in cells))
+        for subjects in ([], ['unknown'], [model, model]):
+            with self.assertRaisesRegex(Exception, 'distinct reviewed'):
+                selection('scored', self.setups, scored=True, subjects=subjects)
+
+    def test_scored_resume_retains_classifications_and_reconciles_journal(self):
+        from comparison.runner import Journal, Runner
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder) / 'run'
+            root.mkdir()
+            cells = selection('original-round', self.setups, scored=True)[:2]
+            dump(root / 'manifest.json', dict(smoke=False, scored=True, cells=cells,
+                                            setups_sha256=fingerprint(self.setups)))
+            runner = Runner(Journal(root / 'journal.jsonl'))
+            runner.enqueue(cells)
+            classifications = []
+            for index, cell in enumerate(cells):
+                path = root / f'trial-{index:04}/classification.json'
+                path.parent.mkdir()
+                dump(path, dict(status='pass' if index == 0 else 'model_failure', reason='named check'))
+                classifications.append((path, path.read_bytes()))
+            runner.outcome(cells[0]['attempt_id'], 'pass', evidence='retained')
+            pilot = Pilot(root, self.setups, scored=True, site_root=Path(folder) / 'site')
+            with patch.object(pilot, 'publish'), patch.object(pilot, 'notify'), \
+                    patch.object(pilot, 'launch') as launch, patch('comparison.pilot.controller') as control:
+                pilot.execute()
+                pilot.execute()
+            launch.assert_not_called()
+            control.assert_not_called()
+            self.assertEqual(json.loads((root / 'summary.json').read_text())['outcomes'],
+                             ['pass', 'model_failure'])
+            self.assertEqual([c['outcome'] for c in runner.state()['cells'].values()],
+                             ['pass', 'model_failure'])
+            for path, retained in classifications:
+                self.assertEqual(path.read_bytes(), retained)
+
     def test_shared_retry_records_fault_then_pass_once(self):
         from comparison.runner import Journal, Runner
 

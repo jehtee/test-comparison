@@ -39,6 +39,7 @@ What failed while building and running this test, why, and what works. Read this
 - **A long-running renderer keeps the code it started with.** After a page fix was pushed, `comparison.page --watch` went on serving the old page until it was restarted. Restart the watcher with every page change, or have it reload the module on each render.
 - **A rerun belongs to the round it reruns.** On 2026-12-07 a 10-cell rerun of the scored round was picked as the newest scored run, and the page dropped the other 566 results. Merge cells by their `round` and cell_id, newest graded attempt wins.
 - **Shared logic lives in `comparison/runner.py`** (watchdog, monitor, stop logic) and is imported by tuning. Fix it there so every step gets the fix.
+- **Scored resumes retain classified cells too.** The scored pilot entrypoint rejected any started journal; use its existing `--prepared` path with the controls classification-skip/reconcile pattern, preserving completed evidence and the latest retry attempt.
 - **Each stage draws seeds from its own base** (tuning, smoke, pilot, scored). A shared seed formula made the pilot repeat smoke instances.
 - **Don't mock `subprocess.run` on an imported shared module to suppress page rendering**: it also mocks real coding calibration and corrupts its evidence. Mock the renderer boundary, or render normally.
 - **Tuning writes `step4-status.md`; only an explicit freeze writes `results/setups.json`.** A retune that didn't freeze left the pilot on the old setups. A guard caught it.

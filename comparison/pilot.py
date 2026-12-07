@@ -20,13 +20,16 @@ from comparison.workboard import ArtifactBoardChannel
 SETUPS = REPO / 'results/setups.json'
 
 
-def selection(round_id, setups, smoke=False, smoke_models=('TensorFold/Laguna-S-2.1-MLX-4bit',), subset=None, scored=False):
+def selection(round_id, setups, smoke=False, smoke_models=('TensorFold/Laguna-S-2.1-MLX-4bit',), subset=None, scored=False, subjects=None):
     if scored and (smoke or subset is not None):
         raise TestFault('scored mode requires the full six-subject selection')
+    if subjects is not None and (not scored or not subjects or
+            not set(subjects) <= set(setups) or len(set(subjects)) != len(subjects)):
+        raise TestFault('subjects must be distinct reviewed models in scored mode')
     cells = []
     seed_base = 2010000 if scored else (1810000 if smoke else 1910000)
     for replicate in range(1, 4 if scored else 2):
-        for model in (tuple(smoke_models) if smoke else ELIGIBLE):
+        for model in (tuple(subjects) if subjects is not None else tuple(smoke_models) if smoke else ELIGIBLE):
             for family in ('P', 'C'):
                 for level in range(1, 2 if smoke else 17):
                     cell_id = f'{round_id}:{model}:{family}{level}:{replicate}'
@@ -113,8 +116,9 @@ def grade(root, cell):
 
 class Pilot(Tuning):
     """Reuse the real monitored launcher, without running any tuning logic."""
-    def __init__(self, root, setups, smoke=False, site_root=ARTIFACTS, smoke_models=('TensorFold/Laguna-S-2.1-MLX-4bit',), subset=None, scored=False):
+    def __init__(self, root, setups, smoke=False, site_root=ARTIFACTS, smoke_models=('TensorFold/Laguna-S-2.1-MLX-4bit',), subset=None, scored=False, subjects=None, round_id=None):
         self.root, self.setups, self.smoke, self.site_root = Path(root), setups, smoke, Path(site_root)
+        self.subjects, self.round_id = subjects, round_id
         self.scored = scored
         self.label = 'Scored' if scored else ('Pilot smoke' if smoke else 'Pilot')
         self.subset = subset
@@ -129,11 +133,13 @@ class Pilot(Tuning):
         if any(self.root.iterdir()):
             raise TestFault('pilot artifact directory must be new or empty')
         dump(self.root / 'setups.json', self.setups)
-        cells = selection(self.root.name, self.setups, self.smoke, self.smoke_models, self.subset, scored=self.scored)
+        cells = selection(self.round_id or self.root.name, self.setups, self.smoke, self.smoke_models,
+                          self.subset, scored=self.scored, subjects=self.subjects)
         self.runner.enqueue(cells)
         for index, cell in enumerate(cells):
             prepare(self.root / f'trial-{index:04}', cell, self.setups[cell['model']]['setup'])
-        dump(self.root / 'manifest.json', {'smoke': self.smoke, 'scored': self.scored, 'cells': cells,
+        dump(self.root / 'manifest.json', {'smoke': self.smoke, 'scored': self.scored,
+                                          'round': self.round_id or self.root.name, 'cells': cells,
                                           'setups_sha256': fingerprint(self.setups)})
         self.publish('queued')
 
@@ -161,7 +167,7 @@ class Pilot(Tuning):
         if (manifest['smoke'] != self.smoke or manifest.get('scored', False) != self.scored
                 or manifest['setups_sha256'] != fingerprint(self.setups)):
             raise TestFault('prepared pilot setup or selection changed')
-        if any(c['state'] != 'queued' for c in self.runner.state()['cells'].values()):
+        if not self.scored and any(c['state'] != 'queued' for c in self.runner.state()['cells'].values()):
             raise TestFault('pilot already started; no automatic seed retry or restart')
         self.publish()
         self.notify('start', self.label + ' starting')
@@ -172,6 +178,12 @@ class Pilot(Tuning):
             if cell['retry']:
                 root = root.with_name(root.name + '-retry')
             attempt, model = cell['attempt_id'], cell['model']
+            classification = root / 'classification.json'
+            if classification.exists():
+                graded = json.loads(classification.read_text())
+                if self.runner.state()['attempts'][attempt]['state'] not in ('provisional', 'final'):
+                    self.runner.outcome(attempt, graded['status'], evidence=str(root), grading=graded)
+                return graded
             self.current = dict(model=model, attempt=attempt)
             try:
                 if cell['retry']:
@@ -213,7 +225,7 @@ class Pilot(Tuning):
             return graded
 
         for cell in manifest['cells']:
-            run_cell(cell)
+            run_cell(self.runner.state()['cells'][cell['cell_id']])
         self.runner.retry_faults(run_cell)
         outcomes = [c['outcome'] for c in self.runner.state()['cells'].values()]
         dump(self.root / 'summary.json', {'outcomes': outcomes, 'smoke': self.smoke,
@@ -231,6 +243,8 @@ def main():
     parser.add_argument('--smoke-models', nargs='+', default=['TensorFold/Laguna-S-2.1-MLX-4bit'],
                         help='models for --smoke (each runs P1 and C1)')
     parser.add_argument('--cells', nargs='+', help='chosen cells as MODEL:P1 or MODEL:C1; original pilot seeds')
+    parser.add_argument('--subjects', nargs='+', help='reviewed subjects for --scored; all levels and replicates')
+    parser.add_argument('--round', dest='round_id', help='round this scored run belongs to')
     parser.add_argument('--prepare-only', action='store_true')
     parser.add_argument('--prepared', action='store_true')
     args = parser.parse_args()
@@ -238,7 +252,9 @@ def main():
         parser.error('--prepare-only and --prepared are mutually exclusive')
     root = external(args.artifacts)
     setups = json.loads(SETUPS.read_text())
-    selected = set(args.smoke_models) if args.smoke else set(ELIGIBLE)
+    if (args.subjects is not None or args.round_id is not None) and not args.scored:
+        parser.error('--subjects and --round require --scored')
+    selected = set(args.subjects) if args.subjects is not None else set(args.smoke_models) if args.smoke else set(ELIGIBLE)
     allowed = set(ELIGIBLE) | {'qwen4:35b-a3b-nvfp4'}
     if (not set(ELIGIBLE) <= set(setups) <= allowed or not selected <= set(setups)
             or any(v['status'] not in ('frozen', 'inconclusive') for v in setups.values())):
@@ -248,7 +264,8 @@ def main():
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise SystemExit('another runner holds the inference lock')
-        pilot = Pilot(root, setups, args.smoke, smoke_models=args.smoke_models, subset=args.cells, scored=args.scored)
+        pilot = Pilot(root, setups, args.smoke, smoke_models=args.smoke_models, subset=args.cells,
+                      scored=args.scored, subjects=args.subjects, round_id=args.round_id)
         if not args.prepared:
             pilot.initialize()
         if not args.prepare_only:
