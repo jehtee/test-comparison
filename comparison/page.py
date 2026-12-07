@@ -247,7 +247,7 @@ def discover_runs():
         if not cells:
             continue
         kind = manifest.get('kind')
-        if kind not in ('pilot', 'check', 'scored'):
+        if kind not in ('pilot', 'check', 'scored', 'controls'):
             ladders = {}
             for cell in cells:
                 ladders.setdefault((cell['model'], cell['family'], cell['replicate']), set()).add(cell['level'])
@@ -527,7 +527,10 @@ def render():
     sizes = state.get("model_sizes", {})
     speeds, verdicts = gate_cells(state)
     tuning, pilot, scored = (state.get(k, {}) for k in ("tuning", "pilot", "scored"))
-    runs = discover_runs()
+    all_runs = discover_runs()
+    control_runs = [run for run in all_runs if run['kind'] == 'controls']
+    runs = [run for run in all_runs if run['kind'] != 'controls']
+    control_records = pilot_records(control_runs[-1]['cells'], regrade=False) if control_runs else {}
     latest = {run['kind']: run for run in runs}
     steps, now, last, nxt = live_status(state, runs)
     times = result_times(state, runs)
@@ -630,7 +633,7 @@ def render():
     if rows_out:
         out.append("<tr class=sep><td colspan=7>Out at the gate</td></tr>")
         out += rows_out
-    out.append("<tr class=sep><td colspan=7>Reference models (not ranked)</td></tr>")
+    out.append("<tr class=sep><td colspan=7>Controls — reference models (not ranked)</td></tr>")
     for short, full in CONTROLS:
         row = [f"<td class=name><b>{_e(short)}</b></td>",
                "<td class=na><b>n/a</b><div class=note>not gated</div></td>",
@@ -638,8 +641,9 @@ def render():
                "<td class=na><b>n/a</b></td>", "<td class=na><b>n/a</b></td>"]
         family_times = {family: times.get('scored round', {}).get((full, letter), {})
                         for family, letter in (('planning', 'P'), ('coding', 'C'))}
-        cells, run = _family_cells(scored.get(full), False,
-                                  live=steps['scored round'].get('status') == 'running', times=family_times)
+        cells, run = _family_cells(control_records.get(full, scored.get(full)), False,
+                                  live=runner_alive() if control_runs else steps['scored round'].get('status') == 'running',
+                                  times=family_times)
         row += cells
         if run:
             active = ("Scored round", short) + run
@@ -651,6 +655,26 @@ def render():
             "Median is of three runs; a gap between two models counts only if it is larger than both spreads. "
             "A test fault never counts against a model; it is fixed and rerun.</p>"]
     out.append(check_html)
+    if control_runs:
+        control_run = control_runs[-1]
+        out += ['<h2>Controls smoke</h2>',
+                '<p>Default, untuned; owner subscriptions. Separate from the local scored round.</p>',
+                '<table id=controls-smoke><tr><th>Control / cell</th><th>State</th><th>Route and model identity</th>'
+                '<th>Harness</th><th>Output tokens</th><th>Wall time</th></tr>']
+        manifest_cells = _load(control_run['root'] / 'manifest.json').get('cells', [])
+        indices = {c['cell_id']: i for i, c in enumerate(manifest_cells)}
+        for cell in control_run['cells']:
+            trial = control_run['root'] / f"trial-{indices[cell['cell_id']]:04}"
+            classified = _load(trial / 'classification.json')
+            identity = _load(trial / 'identity.json')
+            label = next((s for s, f in CONTROLS if f == cell['model']), cell['model'])
+            out.append(f'<tr><td>{_e(label)} {cell["family"]}{cell["level"]}:{cell["replicate"]}</td>'
+                       f'<td>{_e(cell["status"])} {_e(classified.get("reason", ""))}</td>'
+                       f'<td>{_e(identity.get("route", cell["route"]))}: {_e(identity.get("model", "not yet verified"))}</td>'
+                       f'<td>{_e(identity.get("harness", "pending"))}</td>'
+                       f'<td>{_e(classified.get("aggregate_tokens", "pending"))}</td>'
+                       f'<td>{_duration(classified.get("wall_seconds", cell.get("seconds")))}</td></tr>')
+        out.append('</table>')
     out.append(_timing_table(state, runs))
     return "\n".join(out).replace("@@NOW@@", _e(now))
 

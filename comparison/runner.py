@@ -16,7 +16,11 @@ SUBJECTS = (
     "mlx-community/Qwen3.8-27B-4bit", "qwen3.8-flash-next:125b-mlx",
     "mlx-community/gemma-4-31b-it-4bit",
     "inkling-2-mini")
-CONTROLS = ("Sonnet", "Terra")  # unresolved display aliases, never route identities
+CONTROLS = ("claude-sonnet-5-5", "gpt-6.1-terra")
+CONTROL_ROUTES = {
+    "claude-sonnet-5-5": "claude-subscription",
+    "gpt-6.1-terra": "openai-codex",
+}
 OUTCOMES = {"pass", "model_failure", "test_fault", "excluded"}
 PHASES = ("queued", "loading", "ready", "running", "grading", "provisional", "final")
 
@@ -109,18 +113,20 @@ class Journal:
         return event
 
 
-def queue_cells(round_id, setups, routes, controls=CONTROLS):
+def queue_cells(round_id, setups, routes, controls=CONTROLS, *, subjects=SUBJECTS,
+                levels=range(1, 17), replicates=range(1, 4)):
     """No eligibility filtering: exclusions must be explicit journal records."""
     cells = []
-    for model in (*SUBJECTS, *controls):
-        for replicate in range(1, 4):
+    for model in (*subjects, *controls):
+        for replicate in replicates:
             for family in ("P", "C"):
-                for level in range(1, 17):
+                for level in levels:
                     cell_id = f"{round_id}:{model}:{family}{level}:{replicate}"
                     cells.append(dict(cell_id=cell_id, attempt_id=cell_id + ":1",
                                       round=round_id, model=model, family=family,
                                       level=level, replicate=replicate,
-                                      setup_hash=setups[model], route=routes[model],
+                                      setup_hash=setups.get(model, 'default-untuned') if model in controls else setups[model],
+                                      route=CONTROL_ROUTES.get(model, routes.get(model)),
                                       control=model in controls, seed=None, retry=0))
     return cells
 
@@ -472,8 +478,9 @@ def monitor_process(command, cwd, logfile, runner, attempt_id, watchdog, progres
     config_path = root / 'config.json'
     config = json.loads(config_path.read_text()) if config_path.exists() else {}
     cell_policy = config.get('family') in ('P', 'C')
+    backstop = config.get('generation_ceiling', RUNAWAY_BACKSTOP) if config.get('control') else RUNAWAY_BACKSTOP
     runner.journal.append("watchdog_policy", attempt_id=attempt_id,
-                          window=watchdog.window, runaway_backstop=RUNAWAY_BACKSTOP)
+                          window=watchdog.window, runaway_backstop=backstop)
     workspace = root / 'workspaces'
     def mtimes():
         result = {}
@@ -523,7 +530,7 @@ def monitor_process(command, cwd, logfile, runner, attempt_id, watchdog, progres
                     observed.pop('tool', None)
                 reason = watchdog.observe(**observed, worker_progress=(
                     cpu != previous_cpu or size != previous_size or current_mtimes != previous_mtimes))
-                if cell_policy and sample.get('counters', {}).get('generated_tokens', 0) >= RUNAWAY_BACKSTOP:
+                if cell_policy and sample.get('counters', {}).get('generated_tokens', 0) >= backstop:
                     reason = 'runaway_backstop'
                 previous_cpu, previous_size, previous_mtimes = cpu, size, current_mtimes
                 runner.journal.append("progress", attempt_id=attempt_id, **sample)

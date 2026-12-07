@@ -19,7 +19,7 @@ if not marker or not entry.startswith("'hermes_cli.main',"):
     raise SystemExit("Unsupported Hermes bootstrap entry point")
 root = str(Path(__file__).resolve().parents[1])
 module = sys.argv[1] if len(sys.argv) > 1 else "comparison.runtime"
-if module not in {"comparison.runtime", "comparison.discover_runtime", "comparison.probes", "comparison.tuning"}:
+if module not in {"comparison.runtime", "comparison.discover_runtime", "comparison.probes", "comparison.tuning", "comparison.controls"}:
     raise SystemExit("Unapproved runtime module")
 command[3] = bootstrap + f"sys.path.insert(0, {root!r}); runpy.run_module({module!r}, run_name='__main__')"
 os.execv(command[0], command + sys.argv[2:])

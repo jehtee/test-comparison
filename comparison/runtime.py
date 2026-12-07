@@ -254,9 +254,16 @@ class Broker:
         from comparison.isolation import TestFault, _read_at
         checks, faults = {}, []
         try:
-            telemetry(self.recorder.root, 'repetition-health', self.config['model'])
+            if self.config.get('control'):
+                from comparison.controls import subscription_health
+                if not subscription_health(self.config):
+                    raise RuntimeError('subscription route unavailable')
+            else:
+                telemetry(self.recorder.root, 'repetition-health', self.config['model'])
             checks['engine'] = 'healthy'
         except Exception as exc:
+            if self.config.get('control'):
+                return dict(fault=True, repaired=False, error=str(exc))
             faults.append('engine: ' + str(exc))
             engine = 'ollama' if self.config['model'] in ('inkling-2-mini', 'qwen3.8-flash-next:125b-mlx') else 'mlx'
             try:
@@ -394,7 +401,7 @@ def main():
         parser.error('config required unless --describe-options')
     config = json.loads(args.config.read_text())
     from comparison.runner import CellFinished, cell_evidence, RUNAWAY_BACKSTOP, grade_submission
-    if config.get('family') in ('P', 'C'):
+    if config.get('family') in ('P', 'C') and not config.get('control'):
         config['generation_ceiling'] = RUNAWAY_BACKSTOP
     root = args.config.resolve().parent
     recorder = Recorder(root, config.get('generation_ceiling'), config.get('generation_request_limit'))
@@ -404,9 +411,13 @@ def main():
     try:
         # Resolve the explicitly requested provider, not the default or a fallback.
         from hermes_cli.runtime_provider import resolve_runtime_provider
-        runtime = resolve_runtime_provider(requested="adlerbot", target_model=config["model"])
-        if runtime.get("source") != "custom_provider:adlerbot":
+        requested = config.get('provider', 'adlerbot')
+        runtime = resolve_runtime_provider(requested=requested, target_model=config["model"])
+        if requested == 'adlerbot' and runtime.get("source") != "custom_provider:adlerbot":
             raise RuntimeError("Provider identity was not adlerbot")
+        if config.get('control'):
+            from comparison.controls import validate_subscription
+            validate_subscription(runtime, config)
         recorder.event("provider", **{k: runtime.get(k) for k in ("provider", "source", "base_url", "api_mode")})
         home = root / "hermes-home"
         home.mkdir()
@@ -427,8 +438,11 @@ def main():
         overrides = tuning_kwargs(config['tuning_setup'], AIAgent) if 'tuning_setup' in config else {}
         recorder.event('tuning_options', discovered=tuning_options(AIAgent), applied=overrides)
         recorder.instrument()
+        if runtime['api_mode'] == 'codex_responses':
+            from comparison.controls import instrument_responses
+            instrument_responses(recorder, config)
         agent = AIAgent(**overrides, model=config["model"], provider=runtime["provider"],
-                        requested_provider="adlerbot", api_key=runtime["api_key"],
+                        requested_provider=requested, api_key=runtime["api_key"],
                         base_url=runtime["base_url"], api_mode=runtime["api_mode"],
                         enabled_toolsets=["comparison"],
                         quiet_mode=True, verbose_logging=False,

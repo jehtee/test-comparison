@@ -1,0 +1,145 @@
+import io
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from comparison import controls, page
+from comparison.pilot import SETUPS, selection
+from comparison.runner import CONTROLS, CONTROL_ROUTES, Journal, Runner, queue_cells
+from comparison.runtime import Recorder
+
+
+class ControlTests(unittest.TestCase):
+    def test_exact_models_and_routes_without_subject_setups(self):
+        cells = queue_cells('controls', {}, {}, subjects=(), levels=range(1, 2), replicates=range(1, 2))
+        self.assertEqual(len(cells), 4)
+        self.assertEqual(set(c['model'] for c in cells), {'claude-sonnet-5-5', 'gpt-6.1-terra'})
+        self.assertTrue(all(c['control'] and c['route'] == CONTROL_ROUTES[c['model']] for c in cells))
+        self.assertTrue(all(c['setup_hash'] == 'default-untuned' for c in cells))
+
+    def test_prepare_preserves_scored_inputs_and_uses_no_tuning(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / 'controls'
+            cells = controls.prepare_run(root)
+            setups = json.loads(SETUPS.read_text())
+            scored = selection('scored', setups, scored=True)
+            for i, cell in enumerate(cells):
+                config = json.loads((root / f'trial-{i:04}' / 'config.json').read_text())
+                equivalent = next(c for c in scored if c['family'] == cell['family'] and c['level'] == 1 and c['replicate'] == 1)
+                self.assertEqual(cell['seed'], equivalent['seed'])
+                self.assertEqual(config['generation_ceiling'], 100000)
+                self.assertTrue(config['control'])
+                self.assertNotIn('tuning_setup', config)
+                self.assertEqual(config['provider'], cell['route'])
+            self.assertEqual(len(Runner(Journal(root / 'journal.jsonl')).state()['cells']), 4)
+
+    def test_subscription_rejects_key_fallback_and_other_host(self):
+        runtime = dict(provider='openai-codex', api_mode='codex_responses',
+                       base_url='https://chatgpt.com/backend-api/codex', source='manual:device_code')
+        self.assertEqual(controls.validate_subscription(runtime, {}), runtime)
+        for field, value in [('provider', 'openai'), ('source', 'env:OPENAI_API_KEY'),
+                             ('base_url', 'https://api.openai.com/v1'), ('api_mode', 'chat_completions')]:
+            with self.subTest(field=field), self.assertRaises(RuntimeError):
+                controls.validate_subscription(dict(runtime, **{field: value}), {})
+
+    def test_identity_never_substitutes_an_alias(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            config = dict(model=CONTROLS[0], provider=CONTROL_ROUTES[CONTROLS[0]])
+            with self.assertRaises(RuntimeError):
+                controls.record_identity(root, config, 'sonnet')
+            controls.record_identity(root, config, config['model'])
+            evidence = json.loads((root / 'identity.json').read_text())
+            self.assertTrue(evidence['harness_differs'])
+            self.assertTrue(evidence['subscription'])
+
+    def test_mcp_exposes_only_existing_broker_tools(self):
+        self.assertEqual([t['name'] for t in controls.mcp_tools('P')], ['bench_read', 'bench_write'])
+        self.assertEqual([t['name'] for t in controls.mcp_tools('C')], ['bench_read', 'bench_write', 'bench_run'])
+
+    def test_real_mcp_stdio_initialize_list_and_read(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / 'controls'
+            controls.prepare_run(root)
+            config_path = root / 'trial-0000/config.json'
+            requests = [dict(jsonrpc='2.0', id=1, method='initialize', params={'protocolVersion': '2024-11-05'}),
+                        dict(jsonrpc='2.0', method='notifications/initialized'),
+                        dict(jsonrpc='2.0', id=2, method='tools/list'),
+                        dict(jsonrpc='2.0', id=3, method='tools/call', params={'name': 'bench_read', 'arguments': {'path': 'README.txt'}})]
+            result = subprocess.run([sys.executable, '-m', 'comparison.controls', '--mcp', str(config_path)],
+                                    input='\n'.join(map(json.dumps, requests)) + '\n',
+                                    capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            replies = [json.loads(line) for line in result.stdout.splitlines()]
+            self.assertEqual([r['id'] for r in replies], [1, 2, 3])
+            self.assertEqual(len(replies[1]['result']['tools']), 2)
+            self.assertIn('content', replies[2]['result'])
+
+    def test_page_controls_are_separate_and_do_not_change_subject_state(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            artifacts = Path(tmp)
+            root = artifacts / 'controls'
+            cells = controls.prepare_run(root)
+            runner = Runner(Journal(root / 'journal.jsonl'))
+            for i, cell in enumerate(cells):
+                trial = root / f'trial-{i:04}'
+                classified = dict(status='pass', aggregate_tokens=71, wall_seconds=3.5)
+                controls.dump(trial / 'classification.json', classified)
+                controls.record_identity(trial, dict(model=cell['model'], provider=cell['route']), cell['model'])
+                runner.outcome(cell['attempt_id'], 'pass', evidence=str(trial), grading=classified)
+            state_path = artifacts / 'site-state.json'
+            state_path.write_text('{"scored":{},"pilot":{}}')
+            before = state_path.read_bytes()
+            with patch.object(page, 'ARTIFACTS', artifacts), patch.object(page, 'runner_alive', return_value=False):
+                rendered = page.render()
+            self.assertIn('Controls smoke', rendered)
+            self.assertIn('claude-sonnet-5-5', rendered)
+            self.assertIn('gpt-6.1-terra', rendered)
+            self.assertEqual(rendered.count('<td>71</td>'), 4)
+            self.assertEqual(before, state_path.read_bytes())
+
+    def test_subscription_cli_health_does_not_accept_api_key_login(self):
+        result = subprocess.CompletedProcess([], 0, '{"loggedIn":true,"authMethod":"api_key"}', '')
+        with patch.object(controls.subprocess, 'run', return_value=result):
+            self.assertFalse(controls.subscription_health({'provider': 'claude-subscription'}))
+
+    def test_execute_records_measurements_and_all_four_outcomes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / 'controls'
+            controls.prepare_run(root)
+
+            def worker(command, cwd, log, runner, attempt, *args, **kwargs):
+                trial = log.parent
+                config = json.loads((trial / 'config.json').read_text())
+                controls.record_identity(trial, config, config['model'])
+                controls.dump(trial / 'samples.json', [dict(tokens=42, usage_source='aggregate')])
+                controls.dump(trial / 'worker-result.json', dict(status='completed'))
+                return {'outcome': 'pass', 'reason': 'normal_exit'}
+
+            with patch.object(controls, 'monitor_process', side_effect=worker), \
+                    patch('comparison.pilot.grade', return_value={'status': 'model_failure'}), \
+                    patch.object(page, 'main'):
+                controls.execute(root)
+            summary = json.loads((root / 'summary.json').read_text())
+            self.assertEqual(summary['outcomes'], {'pass': 0, 'model_failure': 4, 'test_fault': 0})
+            self.assertTrue(summary['acceptance_met'])
+            for cell in summary['cells']:
+                self.assertEqual(cell['aggregate_tokens'], 42)
+                self.assertGreater(cell['wall_seconds'], 0)
+                self.assertEqual(cell['identity']['model'], cell['model'])
+
+    def test_execute_missing_real_identity_is_test_fault_not_model_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / 'controls'
+            controls.prepare_run(root)
+            with patch.object(controls, 'monitor_process', return_value={'outcome': 'pass', 'reason': 'normal_exit'}), \
+                    patch('comparison.pilot.grade', return_value={'status': 'pass'}), patch.object(page, 'main'):
+                controls.execute(root)
+            summary = json.loads((root / 'summary.json').read_text())
+            self.assertEqual(summary['outcomes']['test_fault'], 4)
+            self.assertFalse(summary['acceptance_met'])
