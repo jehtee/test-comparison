@@ -9,6 +9,12 @@ from comparison import page
 
 
 class PageTests(unittest.TestCase):
+    def setUp(self):
+        self.command = ''
+        command = patch.object(page.subprocess, 'check_output', side_effect=lambda *a, **k: self.command)
+        command.start()
+        self.addCleanup(command.stop)
+
     def test_durable_cell_clock_and_separate_check(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -145,6 +151,7 @@ class PageTests(unittest.TestCase):
         with patch.object(page, '_load', side_effect=lambda p: state if p.name == 'site-state.json' else {}), \
                 patch.object(page, 'gate_cells', return_value=({}, {page.MODELS[1][1]: dict(verdict='out')})), \
                 patch.object(page, 'discover_runs', return_value=[]), \
+                patch.object(page, 'stage_runs', return_value=[]), \
                 patch.object(page, 'result_times', return_value=clocks), \
                 patch.object(page, '_timing_table', return_value=''):
             text = page.render()
@@ -181,6 +188,7 @@ class PageTests(unittest.TestCase):
                 events.append(dict(kind='provisional', timestamp=70 + index * 120,
                                    data=dict(attempt_id=cell['attempt_id'], outcome=outcome)))
         (run / 'journal.jsonl').write_text('\n'.join(map(json.dumps, events)) + '\n{')
+        self.command = f'python -m comparison.runner {run}'
         return run
 
     def scored_cells(self):
@@ -289,7 +297,7 @@ class PageTests(unittest.TestCase):
             with patch.object(page, 'ARTIFACTS', root):
                 text = page.render()
             self.assertIn("class='done'>✓ scored round", text)
-            self.assertIn('576 of 576 done; complete', text)
+            self.assertIn('<b>Running now:</b> nothing is running', text)
             self.assertIn('<b>Last finished:</b> scored round', text)
             self.assertIn('run 3: 16/16 done · 16 passed · score 16/16', text)
             self.assertNotIn('elapsed (live)', text)
@@ -301,10 +309,53 @@ class PageTests(unittest.TestCase):
             (root / 'runner.pid').write_text('0')
             with patch.object(page, 'ARTIFACTS', root):
                 text = page.render()
-            self.assertIn('1 of 576 done; stopped (runner not alive)', text)
+            self.assertIn('<b>Running now:</b> nothing is running', text)
             self.assertNotIn("class='running'>● scored round", text)
             self.assertNotIn('elapsed (live)', text)
             self.assertNotIn("class='fam runcell'", text)
+
+    def test_live_tuning_and_gate_from_incremental_journals(self):
+        import os
+        for kind in ('tuning', 'gate'):
+            with self.subTest(kind=kind), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                model = 'qwen4:35b-a3b-nvfp4'
+                cells = [dict(cell_id=f'search-{i}-planning-small', attempt_id=f'a{i}',
+                              model=model, family='planning-small' if kind == 'tuning' else 'gate',
+                              level=0, replicate=1, round='tuning' if kind == 'tuning' else 'initial-gate')
+                         for i in range(2)]
+                run = self.make_run(root, 'arbitrary-stage', cells, done=1, active=True)
+                if kind == 'tuning':
+                    (run / 'manifest.json').write_text(json.dumps(dict(routes={model: dict(setup_count=6)})))
+                    (run / 'progress.json').write_text(json.dumps(dict(subjects={model: dict(
+                        done=0, total=28, running=True, setup={'context': {'context_length': 65536}})})))
+                else:
+                    (run / 'manifest.json').unlink()
+                (root / 'runner.pid').write_text(str(os.getpid()))
+                (run / 'gate-summary.json').write_text(json.dumps({model: dict(
+                    gate='eligible', tokens_per_second=75.1267)}))
+                # A newer completed ladder must not steal the PID's live banner.
+                self.make_run(root, 'newer-decoy', self.scored_cells(), done=576, scored=True)
+                self.command = f'python {root}/run-{run.name}.py --run'
+                read_cells = page.run_cells
+                with patch.object(page, 'ARTIFACTS', root), \
+                        patch.object(page, 'run_cells', side_effect=lambda name: read_cells(name, now=370)):
+                    text = page.render()
+                banner = text.split('<b>Running now:</b> ')[1].split('</div>')[0]
+                self.assertIn('arbitrary-stage: Qwen4, search-1-planning-small', banner)
+                self.assertIn('4.0 min elapsed', banner)
+                self.assertIn(f'1 of {28 if kind == "tuning" else 2} done', banner)
+                self.assertIn('tuning' if kind == 'tuning' else 'initial gate', banner)
+                row = text.split('<b>Qwen4</b>')[1].split('</tr>')[0]
+                self.assertIn('75.1 tok/s', row)
+                self.assertIn('75.1 tok/s · in', row)
+                self.assertIn('<b>passed</b>', row)
+                if kind == 'tuning':
+                    self.assertIn('<td class=run><b>1/28 runs</b>', row)
+                    self.assertNotIn('setup chosen', row)
+                self.command = 'python unrelated.py'
+                with patch.object(page, 'ARTIFACTS', root):
+                    self.assertIn('<b>Running now:</b> nothing is running', page.render())
 
     def test_legacy_pilot_and_subset_check_discovered_without_run_names(self):
         with tempfile.TemporaryDirectory() as tmp:

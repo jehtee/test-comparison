@@ -19,6 +19,7 @@ import html
 import json
 import os
 import re
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -91,6 +92,12 @@ def gate_cells(state):
     for model, gate in state.get("gates", {}).items():
         if gate.get("tokens_per_second"):
             speeds[model] = gate["tokens_per_second"]
+    for path in sorted(ARTIFACTS.glob('*/gate-summary.json'), key=lambda p: p.stat().st_mtime):
+        for model, gate in _load(path).items():
+            if gate.get('tokens_per_second'):
+                speeds[model] = gate['tokens_per_second']
+            if model not in verdicts and gate.get('gate') == 'eligible':
+                verdicts[model] = dict(verdict='in')
     return speeds, verdicts
 
 
@@ -207,6 +214,8 @@ def _tuning_cell(t, out):
     count = t.get("setup_count", 6)
     if count != 6:  # fewer legal setups: DESIGN.md section 4 publishes the reduced count
         total = f"{total} · {count} setups"
+    if t.get('running'):
+        return f"<td class=run><b>{done}/{total} runs</b><div class=note>tuning running</div></td>"
     if t.get("setup"):
         word, css = ("inconclusive", "warn") if t.get("inconclusive") else ("setup chosen", "ok")
         return f"<td class={css}><b>{word}</b><div class=note>{done}/{total} runs</div></td>"
@@ -257,7 +266,7 @@ def discover_runs():
         if not cells:
             continue
         kind = manifest.get('kind')
-        if kind not in ('pilot', 'check', 'scored', 'controls'):
+        if kind not in ('pilot', 'check', 'scored', 'controls', 'tuning', 'gate'):
             ladders = {}
             for cell in cells:
                 ladders.setdefault((cell['model'], cell['family'], cell['replicate']), set()).add(cell['level'])
@@ -267,6 +276,41 @@ def discover_runs():
         runs.append(dict(name=path.parent.name, kind=kind, cells=run_cells(path.parent.name),
                          created=path.stat().st_mtime, root=path.parent))
     return sorted(runs, key=lambda r: (r['created'], r['name']))
+
+
+def stage_runs():
+    """Tuning and gates queue cells incrementally, rather than in a ladder manifest."""
+    runs = []
+    for path in ARTIFACTS.glob('*/journal.jsonl'):
+        if _load(path.parent / 'manifest.json').get('cells'):
+            continue
+        cells = run_cells(path.parent.name)
+        if not cells:
+            continue
+        rounds = {c.get('round') for c in cells}
+        kind = 'tuning' if rounds & {'tuning', 'tuning-speed'} else 'gate' if 'initial-gate' in rounds else None
+        if kind:
+            progress = _load(path.parent / 'progress.json').get('subjects', {})
+            manifest = _load(path.parent / 'manifest.json')
+            total = (sum(p['total'] for p in progress.values()) or
+                     sum(4 * route.get('setup_count', 6) + 4
+                         for route in manifest.get('routes', {}).values())) if kind == 'tuning' else len(cells)
+            runs.append(dict(name=path.parent.name, root=path.parent, kind=kind, cells=cells,
+                             total=total or len(cells), progress=progress, created=path.stat().st_mtime))
+    return runs
+
+
+def runner_run(runs):
+    """Bind liveness to the PID's command, never to the newest artifact."""
+    if not runner_alive():
+        return None
+    try:
+        pid = (ARTIFACTS / 'runner.pid').read_text().strip()
+        command = subprocess.check_output(['ps', '-p', pid, '-o', 'command='], text=True)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    matches = [run for run in runs if str(run['root']) in command or run['name'] in command]
+    return max(matches, key=lambda r: len(r['name'])) if matches else None
 
 
 def round_runs(runs):
@@ -311,9 +355,10 @@ def live_status(state, runs):
             steps[name]['status'] = 'stopped'
     for name in ('pilot', 'cell-end check', 'scored round'):
         steps[name] = {'status': 'not started'}
-    labels = {'pilot': 'pilot', 'check': 'cell-end check', 'scored': 'scored round'}
-    latest = runs[-1] if runs else None
-    alive = runner_alive() if latest else False
+    labels = {'pilot': 'pilot', 'check': 'cell-end check', 'scored': 'scored round',
+              'tuning': 'tuning', 'gate': 'initial gate', 'controls': 'scored round'}
+    latest = runner_run(runs)
+    alive = latest is not None
     for run in runs:
         step = labels[run['kind']]
         cells = run['cells']
@@ -322,20 +367,27 @@ def live_status(state, runs):
         steps[step] = dict(status=status, when=dt.datetime.fromtimestamp(
             max((c.get('finished', 0) for c in cells), default=0), dt.timezone.utc).isoformat())
         # Frozen setups and a run establish that the prerequisite build/gate/tuning stages happened.
-        for name in STEPS[:4]:
+        for name in STEPS[:STEPS.index(step)]:
             steps[name]['status'] = 'done'
+    if latest:
+        steps[labels[latest['kind']]]['status'] = 'running'
     now = 'nothing is running'
     if latest:
         cells = latest['cells']
-        done = sum(c['status'] not in ('queued', 'running') for c in cells)
+        done = sum(c['status'] not in ('queued', 'running') and c.get('round') != 'tuning-speed'
+                   for c in cells)
         reps = max(c['replicate'] for c in cells)
         active = next((c for c in cells if c['status'] == 'running'), None) if alive else None
-        progress = f"{done} of {len(cells)} done"
+        total = latest.get('total', len(cells))
+        progress = f"{done} of {total} done"
         if active:
-            short = next((s for s, f in MODELS + CONTROLS if f == active['model']), active['model'])
+            short = next((s for s, f in subjects() + CONTROLS if f == active['model']), active['model'])
             family = 'Planning' if active['family'] == 'P' else 'Coding'
-            now = (f"{labels[latest['kind']]} {latest['name']}: {short}, {family} level {active['level']}, "
-                   f"replicate {active['replicate']} — {_duration(active['seconds'])} elapsed; "
+            cell_label = (f"{family} level {active['level']}, replicate {active['replicate']}"
+                          if active['family'] in ('P', 'C') else
+                          f"{Path(active['cell_id']).name} ({active['family']})")
+            now = (f"{labels[latest['kind']]} {latest['name']}: {short}, {cell_label} — "
+                   f"{_duration(active['seconds'])} elapsed; "
                    f"{progress}; run {active['replicate']} of {reps}")
         else:
             now = f"{latest['name']}: {progress}; " + ('complete' if done == len(cells) else
@@ -365,6 +417,10 @@ def run_cells(name, now=None):
             except ValueError:
                 continue
             data, kind = event['data'], event['kind']
+            if kind == 'queue':
+                for queued in data.get('cells', []):
+                    cells.setdefault(queued['attempt_id'], dict(queued, status='queued', seconds=None, reason=''))
+                continue
             attempt = data.get('attempt_id')
             if kind == 'retry':
                 original = next((c for c in cells.values() if c['cell_id'] == data['cell_id']), None)
@@ -380,7 +436,8 @@ def run_cells(name, now=None):
             elif kind == 'provisional':
                 cell['finished'] = event['timestamp']
                 grading = data.get('grading', {})
-                classification = _load(Path(data['evidence']) / 'classification.json') if data.get('evidence') else {}
+                classification = (_load(Path(data['evidence']) / 'classification.json')
+                                  if isinstance(data.get('evidence'), str) else {})
                 if classification.get('regraded'):
                     grading = classification
                     data = dict(data, outcome=classification['status'], reason=classification['regraded'])
@@ -400,7 +457,8 @@ def run_cells(name, now=None):
     indices = {c['cell_id']: i for i, c in enumerate(
         _load(root / 'manifest.json').get('cells', []))}
     for cell in cells.values():
-        classification = _load(root / f"trial-{indices[cell['cell_id']]:04}" / 'classification.json')
+        classification = (_load(root / f"trial-{indices[cell['cell_id']]:04}" / 'classification.json')
+                          if cell['cell_id'] in indices else {})
         if (cell['status'] not in ('queued', 'running') and
                 (classification.get('fixture_regrade') or classification.get('regraded'))):
             cell.update(status=classification['status'], fixture_regrade=True,
@@ -581,12 +639,21 @@ def render():
     sizes = state.get("model_sizes", {})
     speeds, verdicts = gate_cells(state)
     tuning, pilot, scored = (state.get(k, {}) for k in ("tuning", "pilot", "scored"))
-    all_runs = round_runs(discover_runs())
+    all_runs = sorted(round_runs(discover_runs()) + stage_runs(), key=lambda r: (r['created'], r['name']))
+    live = runner_run(all_runs)
     control_runs = [run for run in all_runs if run['kind'] == 'controls']
-    runs = [run for run in all_runs if run['kind'] != 'controls']
+    runs = [run for run in all_runs if run['kind'] not in ('controls', 'tuning', 'gate')]
     control_records = pilot_records(control_runs[-1]['cells'], regrade=False) if control_runs else {}
     latest = {run['kind']: run for run in runs}
-    steps, now, last, nxt = live_status(state, runs)
+    steps, now, last, nxt = live_status(state, all_runs)
+    for run in all_runs:
+        if run['kind'] != 'tuning':
+            continue
+        for model in {c['model'] for c in run['cells']}:
+            cells = [c for c in run['cells'] if c['model'] == model and c.get('round') != 'tuning-speed']
+            record = run.get('progress', {}).get(model, {})
+            tuning[model] = dict(record, done=sum(c['status'] not in ('queued', 'running') for c in cells),
+                                 total=record.get('total', run.get('total', len(cells))), running=run is live)
     times = result_times(state, runs)
     for run in latest.values():
         for model, setup in _load(run['root'] / 'setups.json').items():
@@ -662,7 +729,7 @@ def render():
         tps = speeds.get(full)
         word = {"in": "passed", "out": "out"}.get(v.get("verdict"), "pending")
         gate_body = (f"<b>{word}</b>"
-                     f"<div class=note>{f'{tps:.1f} tok/s' if tps else 'no speed'} · {_e(sizes.get(full, '?'))}</div>")
+                     f"<div class=note>{f'{tps:.1f} tok/s' if tps else 'no speed'} · {_e(v.get('verdict', 'pending'))} · {_e(sizes.get(full, '?'))}</div>")
         if v.get("reason"):
             gate_body += f"<div class=note>{_e(v['reason'])}</div>"
         gate_css = "bad" if out_model else "ok" if v.get("verdict") == "in" else "na"

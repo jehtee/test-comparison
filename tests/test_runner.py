@@ -390,6 +390,7 @@ class RunnerTests(unittest.TestCase):
                 'planning': [{'status': 'pass', 'score': 15, 'note': '<script>alert(1)</script>'}] * 3,
                 'coding': [{'status': 'pass', 'score': 15, 'note': '<img src=x onerror=alert(1)>'}] * 3}}}, {}, {}, verdicts]), \
                 patch('comparison.page.discover_runs', return_value=[]), \
+                patch('comparison.page.ARTIFACTS', self.root), \
                 patch('comparison.page._timing_table', return_value=''):
             page = render()
         self.assertNotIn("<script>alert", page)
