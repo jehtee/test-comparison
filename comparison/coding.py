@@ -426,6 +426,28 @@ def scenarios(level, seed=23017):
         if level >= 14:
             seq += [call("version", "a", 1), call("version", "a", 3)]
         result.append({"id": f"seed:{seed}:{j}", "kind": "seeded", "calls": seq})
+    # Event args are the contract's portable event format, not Python calls.
+    # Direct hidden API calls use keywords for every optional parameter.
+    signatures = dict(api_signatures(level, full=True))
+    for case in result:
+        converted = []
+        for op, args in case['calls']:
+            kwargs = {}
+            if op in signatures:
+                parameters = signatures[op].split(', ')
+                required = sum('=' not in p for p in parameters)
+                kwargs = {p.split('=')[0]: value
+                          for p, value in zip(parameters[required:], args[required:])}
+                args = args[:required]
+                if op == 'reserve' and level < 11:
+                    kwargs.pop('expires', None)
+                if op == 'apply' and level < 6 and kwargs:
+                    # Exercise the same invalid unknown-resource operation without
+                    # naming an expected parameter absent from this level's API.
+                    args[1] = event('reserve', 'missing', 'r', 2)
+                    kwargs = {}
+            converted.append([op, args, kwargs])
+        case['calls'] = converted
     return result
 
 
@@ -602,9 +624,10 @@ def execute(factory, fixtures, level, oracle=False):
     outcomes = {}
     for case in fixtures:
         obj, saved, trace = factory(), {}, []
-        for op, raw in case["calls"]:
+        for op, raw, raw_kwargs in case["calls"]:
             args = resolve(copy.deepcopy(raw), saved)
-            before_args = copy.deepcopy(args)
+            kwargs = resolve(copy.deepcopy(raw_kwargs), saved)
+            before_args = copy.deepcopy([args, kwargs])
             try:
                 if op == "$save":
                     saved[args[0]] = obj.run("snapshot", []) if oracle else obj.snapshot()
@@ -614,11 +637,22 @@ def execute(factory, fixtures, level, oracle=False):
                     saved[name][field][key] = value
                     result = None
                 else:
-                    result = obj.run(op, args) if oracle else getattr(obj, op)(*args)
+                    if oracle:
+                        optional = {'reserve': ['expires', 'expected'],
+                                    'release': ['expected'], 'cancel': ['expected'],
+                                    'apply': ['expected'], 'transfer': ['expected'],
+                                    'version': ['at'], 'snapshot': ['candidate'],
+                                    'restore': ['events']}.get(op, [])
+                        positional = list(args)
+                        if kwargs:
+                            positional += [kwargs.get(name) for name in optional]
+                        result = obj.run(op, positional)
+                    else:
+                        result = getattr(obj, op)(*args, **kwargs)
                 entry = {"ok": copy.deepcopy(result)}
             except Exception as exc:
                 entry = {"error": type(exc).__name__, "message": str(exc)}
-            if not op.startswith("$") and json.dumps(args, sort_keys=True) != json.dumps(before_args, sort_keys=True):
+            if not op.startswith("$") and json.dumps([args, kwargs], sort_keys=True) != json.dumps(before_args, sort_keys=True):
                 entry["argument_mutation"] = True
             if level >= 8:
                 try:

@@ -244,6 +244,34 @@ class CodingTests(unittest.TestCase):
                 else:
                     self.assertIn("submission_error", result["stdout"])
 
+    def test_exact_contract_reference_and_broken_reference_all_levels(self):
+        for level in range(1, 17):
+            with self.subTest(level=level):
+                bundle = self.root / f'exact-C{level}'
+                c.generate(level, bundle)
+                source = c.reference_source(level)
+                for name, signature in c.api_signatures(level):
+                    full = dict(c.api_signatures(level, full=True))[name]
+                    missing = [p.split('=')[0] for p in full.split(', ')
+                               if p not in signature.split(', ')]
+                    defaults = ''.join(f'        {p} = None\n' for p in missing)
+                    source = source.replace(f'def {name}(self, {full}):\n',
+                                            f'def {name}(self, {signature}):\n' + defaults)
+                    self.assertIn(f'- `{name}({signature})`', c.contract(level))
+                for label, text, status in [
+                        ('exact', source, 'pass'),
+                        ('broken', source.replace('return capacity', 'return -1'), 'model_failure')]:
+                    path = self.root / f'{label}-level-{level}.py'
+                    path.write_text(text)
+                    grade = c.grade(path, level, bundle)
+                    self.assertEqual(grade['class'], status, grade)
+                for case in c.scenarios(level):
+                    for op, args, kwargs in case['calls']:
+                        if not op.startswith('$'):
+                            parameters = dict(c.api_signatures(level))[op].split(', ')
+                            self.assertEqual(len(args), sum('=' not in p for p in parameters))
+                            self.assertTrue(set(kwargs) <= {p.split('=')[0] for p in parameters if '=' in p})
+
     def test_per_level_api_and_full_reference_at_thresholds(self):
         for level in (5, 6, 10, 11, 13, 14):
             with self.subTest(level=level):
