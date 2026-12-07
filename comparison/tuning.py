@@ -22,7 +22,8 @@ import subprocess
 import sys
 
 from comparison.isolation import TestFault, Workspace, sandbox_command
-from comparison.runner import Journal, Notifier, Runner, Watchdog, monitor_process, project
+from comparison.runner import (Journal, Notifier, Runner, Watchdog, monitor_process, project,
+                               grade_tuning_submission, grading_summary)
 
 REPO = Path(__file__).resolve().parents[1]
 ARTIFACTS = Path.home() / '.hermes/artifacts/test-comparison'
@@ -411,11 +412,15 @@ def checked_manifest(path, runtime_options, subjects=None):
 def classify_worker(root, fixture, cap):
     result = json.loads((root / 'worker-result.json').read_text())
     if 'grading' in result:
-        return result['grading']['status'], result['evidence']['tokens_used'], False
+        graded = grading_summary(result['grading'])
+        dump(root / 'grading-summary.json', graded)
+        return graded['status'], result['evidence']['tokens_used'], False
     if result['status'] == 'test_fault':
         raise TestFault('subject runtime reported a within-route fault')
     samples = result.get('samples', [])
     if result.get('reason') == 'generation_ceiling':
+        dump(root / 'grading-summary.json', grading_summary(dict(status='model_failure',
+             reason='generation_ceiling', aggregate_tokens=None)))
         return 'model_failure', None, True
     if result['status'] != 'completed' or not samples:
         raise TestFault('subject did not produce a complete measured result')
@@ -434,22 +439,20 @@ def classify_worker(root, fixture, cap):
     dump(root / 'worker-result.json', result)
     total = sum(usage)
     if cap is not None and total >= cap:
+        dump(root / 'grading-summary.json', grading_summary(dict(status='model_failure',
+             reason='generation_ceiling', aggregate_tokens=total, usage_source=usage_source)))
         return 'model_failure', total, True
     if result.get('iteration_limit') or any(
             'length' in row.get('finishes', []) for row in samples):
+        dump(root / 'grading-summary.json', grading_summary(dict(status='model_failure',
+             reason='iteration_limit' if result.get('iteration_limit') else 'completion_length',
+             aggregate_tokens=total, usage_source=usage_source)))
         return 'model_failure', total, False
-    collected = root / 'collected'
-    if fixture['cell'].startswith('planning'):
-        try:
-            answer = json.loads((collected / 'plan.json').read_text())
-        except (FileNotFoundError, ValueError, UnicodeError):
-            answer = None
-        passed = check_plan(fixture, answer)
-    else:
-        submitted = collected / 'ledger.py'
-        passed = submitted.is_file() and grade_code(submitted.read_text(), fixture, root / 'grading')
-    dump(root / 'grading-summary.json', {'pass': passed, 'aggregate_tokens': total,
-                                         'usage_source': usage_source})
+    submitted = root / 'collected' / ('plan.json' if fixture['cell'].startswith('planning') else 'ledger.py')
+    graded = grade_tuning_submission(root, fixture, submitted)
+    passed = graded['status'] == 'pass'
+    dump(root / 'grading-summary.json', dict(graded, **{'pass': passed}, aggregate_tokens=total,
+                                           usage_source=usage_source))
     return ('pass' if passed else 'model_failure'), total, False
 
 
@@ -652,6 +655,8 @@ class Tuning:
             outcome, tokens, ceiling_hit = classify_worker(root, fixture, GENERATION_CEILING)
             if ceiling_hit:
                 reason = 'generation_ceiling'
+            if outcome == 'model_failure' and (root / 'grading-summary.json').exists():
+                reason = json.loads((root / 'grading-summary.json').read_text())['reason']
         else:
             outcome, tokens = monitored['outcome'], None
         row = dict(active, outcome=outcome, reason=reason, aggregate_tokens=tokens)

@@ -9,7 +9,7 @@ import subprocess
 
 from comparison.isolation import TestFault
 from comparison.pilot import Pilot, prepare
-from comparison.runner import Journal, Runner
+from comparison.runner import Journal, Runner, grading_reason
 from comparison.tuning import ARTIFACTS, REPO, dump, fingerprint
 
 RUN = 'scored-20261202T1858'
@@ -116,7 +116,7 @@ def merge(source, root, selected):
         journal.append('provisional', attempt_id=attempt, outcome=graded['status'],
                        evidence=str(evidence), grading=graded)
         lines.append(' | '.join((cell['cell_id'], old['status'], graded['status'],
-                                str(graded.get('reason', 'hidden checks passed')).replace('\n', ' '),
+                                grading_reason(graded).replace('\n', ' '),
                                 str(evidence))))
     changed = {cell['cell_id'] for _, cell, _ in selected}
     assert all(rows[key] == value for key, value in before.items() if key not in changed)

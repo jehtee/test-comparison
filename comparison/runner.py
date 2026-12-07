@@ -320,6 +320,76 @@ class CellEnd:
         return dict(result, runner_message=message)
 
 
+def grading_reason(graded):
+    """One report/summary reason policy for every stage and task family."""
+    failed = graded.get('failed_tests') or graded.get('violations')
+    if failed:
+        return 'failed checks: ' + ', '.join(map(str, failed))
+    reason = graded.get('reason') or graded.get('error')
+    if reason and reason != 'hidden checks passed':
+        return str(reason)
+    if graded.get('status', graded.get('class')) == 'pass':
+        return 'hidden checks passed'
+    return 'failed check: submission_completion'
+
+
+def grading_summary(graded):
+    return dict(graded, reason=grading_reason(graded))
+
+
+def grade_tuning_submission(root, fixture, submitted):
+    """Retain named disjoint checks, using the same graders as tuning."""
+    import tempfile
+    from comparison.tuning import check_plan, grade_code
+    submitted = Path(submitted)
+    failed = []
+    if not submitted.is_file():
+        failed = ['submission_exists']
+    elif fixture['cell'].startswith('planning'):
+        try:
+            answer = json.loads(submitted.read_text())
+        except (ValueError, UnicodeError):
+            answer = None
+        if not check_plan(fixture, answer):
+            if (type(answer) is not dict or set(answer) != {'chain'} or
+                    type(answer['chain']) is not list or
+                    not all(type(x) is str for x in answer['chain'])):
+                failed = ['chain_schema']
+            else:
+                chain = answer['chain']
+                tiles = {e['tile']: e for e in fixture['tiles']}
+                if len(chain) != len(tiles) or set(chain) != set(tiles):
+                    failed = ['chain_tile_coverage']
+                else:
+                    vertex = fixture['origin']
+                    for name in chain:
+                        if tiles[name]['left'] != vertex:
+                            failed.append('chain_adjacency:' + name)
+                        vertex = tiles[name]['right']
+                    if vertex != fixture['terminal']:
+                        failed.append('chain_terminal')
+    else:
+        with tempfile.TemporaryDirectory(dir=os.environ['TMPDIR']) as temp:
+            check = Path(temp) / 'check'
+            if not grade_code(submitted.read_text(), fixture, check):
+                details = json.loads((check / 'check.json').read_text())
+                (Path(root) / 'tuning-check.json').write_text(json.dumps(details, indent=2) + '\n')
+                if details['timeout']:
+                    failed = ['render_checker_timeout']
+                elif details['returncode']:
+                    failed = ['render_execution']
+                elif not isinstance(details['actual'], list):
+                    failed = ['render_output_schema']
+                else:
+                    actual = details['actual']
+                    failed = [f'render_case_{i}' for i, expected in enumerate(details['expected'])
+                              if i >= len(actual) or actual[i] != expected]
+                    if len(actual) != len(details['expected']):
+                        failed.append('render_case_count')
+    return grading_summary(dict(status='model_failure' if failed else 'pass',
+                                failed_tests=failed, submission_exists=submitted.is_file()))
+
+
 def grade_submission(root, config, submitted):
     """Check a private immutable copy, never a live actor workspace."""
     import tempfile
@@ -339,29 +409,18 @@ def grade_submission(root, config, submitted):
 
 
 def _grade_snapshot(root, config, submitted):
-    import tempfile
     from comparison import coding, planning
     root, submitted = Path(root), Path(submitted)
     if (root / 'hidden-fixture.json').exists():
-        from comparison.tuning import check_plan, grade_code
         fixture = json.loads((root / 'hidden-fixture.json').read_text())
-        if config['family'] == 'P':
-            try:
-                answer = json.loads(submitted.read_text())
-            except (OSError, ValueError):
-                answer = None
-            passed = check_plan(fixture, answer)
-        else:
-            with tempfile.TemporaryDirectory(dir=os.environ['TMPDIR']) as temp:
-                passed = submitted.is_file() and grade_code(submitted.read_text(), fixture, Path(temp) / 'check')
-        return dict(status='pass' if passed else 'model_failure', submission_exists=submitted.is_file())
+        return grade_tuning_submission(root, fixture, submitted)
     if config['family'] == 'P':
         graded = planning.evaluate(json.loads((root / 'fixture.json').read_text()), submitted)
     else:
         exposure = json.loads((root / 'exposure.json').read_text())
         graded = coding.grade(submitted, exposure['level'], root / 'bundle')
         graded['status'] = graded.pop('class')
-    return dict(graded, submission_exists=submitted.is_file())
+    return grading_summary(dict(graded, submission_exists=submitted.is_file()))
 
 
 class Watchdog:

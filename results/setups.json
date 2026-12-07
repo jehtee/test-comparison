@@ -69,5 +69,17 @@
     "tokens_per_second": 35.50116495415367,
     "tuning_run_id": "tuning-20261130T033740-streamed-usage",
     "candidate": 2
+  },
+  "qwen4:35b-a3b-nvfp4": {
+    "setup": {
+      "context": {"context_length": 65536},
+      "thinking": {"request_overrides": {"reasoning_effort": "none"}},
+      "sampling": {"request_overrides": {"temperature": 0.7, "top_p": 0.8, "presence_penalty": 1.5}},
+      "session": {}, "subagents": {}
+    },
+    "status": "inconclusive",
+    "tokens_per_second": 73.23614093375926,
+    "tuning_run_id": "tuning-qwen4-20261207",
+    "candidate": 4
   }
 }

@@ -12,7 +12,7 @@ from pathlib import Path
 from comparison import coding, planning
 from comparison.gates import controller, telemetry
 from comparison.isolation import TestFault
-from comparison.runner import Journal, Notifier, Runner
+from comparison.runner import Journal, Notifier, Runner, grading_summary
 from comparison.site_state import update_site
 from comparison.tuning import ARTIFACTS, ELIGIBLE, GENERATION_CEILING, REPO, Tuning, dump, external, fingerprint
 from comparison.workboard import ArtifactBoardChannel
@@ -76,7 +76,7 @@ def prepare(root, cell, setup):
 def grade(root, cell):
     result = json.loads((root / 'worker-result.json').read_text())
     if 'grading' in result:
-        graded = dict(result['grading'], reason=result['reason'], evidence=result['evidence'])
+        graded = grading_summary(dict(result['grading'], evidence=result['evidence']))
         dump(root / 'grading-summary.json', graded)
         return graded
     if result['status'] == 'test_fault':
@@ -105,6 +105,7 @@ def grade(root, cell):
     else:
         graded = coding.grade(root / 'collected/ledger.py', cell['level'], root / 'bundle')
         graded['status'] = graded.pop('class')
+    graded = grading_summary(graded)
     graded.update(aggregate_tokens=total, usage_source='streamed' if streamed else 'aggregate')
     dump(root / 'grading-summary.json', graded)
     return graded
@@ -180,7 +181,7 @@ class Pilot(Tuning):
                     raise TestFault('frozen setup changed')
                 self.runner.transition(attempt, 'loading')
                 self.publish()
-                engine = 'ollama' if model in ('inkling-2-mini', 'qwen3.8-flash-next:125b-mlx') else 'mlx'
+                engine = 'ollama' if model in ('inkling-2-mini', 'qwen3.8-flash-next:125b-mlx', 'qwen4:35b-a3b-nvfp4') else 'mlx'
                 controller(root, 'load', 'switch', '--engine', engine, model)
                 before = telemetry(root, 'identity-before', model)
                 if before['engine'] != engine:
@@ -237,8 +238,11 @@ def main():
         parser.error('--prepare-only and --prepared are mutually exclusive')
     root = external(args.artifacts)
     setups = json.loads(SETUPS.read_text())
-    if set(setups) != set(ELIGIBLE) or any(v['status'] not in ('frozen', 'inconclusive') for v in setups.values()):
-        raise TestFault('exact six sponsor-reviewed frozen setups required')
+    selected = set(args.smoke_models) if args.smoke else set(ELIGIBLE)
+    allowed = set(ELIGIBLE) | {'qwen4:35b-a3b-nvfp4'}
+    if (not set(ELIGIBLE) <= set(setups) <= allowed or not selected <= set(setups)
+            or any(v['status'] not in ('frozen', 'inconclusive') for v in setups.values())):
+        raise TestFault('sponsor-reviewed frozen setups required for every selected subject')
     with (ARTIFACTS / 'runner.lock').open('a') as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
