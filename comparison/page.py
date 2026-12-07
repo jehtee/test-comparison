@@ -35,6 +35,15 @@ MODELS = [  # brief order; short name, full name
     ("inkling-2-mini", "inkling-2-mini"),
     ("Qwen3.8-Flash-Next", "qwen3.8-flash-next:125b-mlx"),
 ]
+def subjects():
+    """The brief owns membership and order; retain familiar display names."""
+    names = {full: short for short, full in MODELS}
+    table = (REPO / 'BRIEF.md').read_text().split('## Subjects', 1)[1].split('\n## ', 1)[0]
+    return [(names.get(model, model.split(':', 1)[0].capitalize()), model)
+            for line in table.splitlines() if line.startswith('|')
+            and (model := line.split('|')[1].strip()) not in ('Model', '---')]
+
+
 CONTROLS = [("Sonnet", "claude-sonnet-5-5"), ("Terra", "gpt-6.1-terra")]
 STEPS = ["design", "build and checks", "initial gate", "tuning", "pilot",
          "cell-end check", "scored round", "findings"]
@@ -103,7 +112,7 @@ CELL_RE = re.compile(r"([PC])(\d+) replicate (\d+)")
 
 def _grid(runs, live=True):
     """A 3 x 16 grid (replicate x rung) of squares coloured by outcome, plus a one-line summary."""
-    grid, running = {}, None
+    grid, running, notes = {}, None, {}
     for run in runs if isinstance(runs, list) else []:
         m = CELL_RE.search(str(run.get("note", "")))
         if not m:
@@ -113,6 +122,7 @@ def _grid(runs, live=True):
         if status == "running" and not live:
             status = "queued"  # a stopped run's last cell is not running
         grid[(rep, rung)] = status
+        notes[(rep, rung)] = '; ' + run['note'].split('; ', 1)[1] if '; ' in run.get('note', '') else ''
         if status == "running":
             running = (m.group(1), rung, rep)
     if not grid:
@@ -121,7 +131,7 @@ def _grid(runs, live=True):
     rows = []
     for rep in reps_present:
         sq = "".join(f"<i class='sq {SQ.get(grid.get((rep, r)), '')}' title='level {r}, run {rep}: "
-                     f"{LABEL.get(grid.get((rep, r), 'not_run'), grid.get((rep, r), 'not run'))}'></i>"
+                     f"{LABEL.get(grid.get((rep, r), 'not_run'), grid.get((rep, r), 'not run'))}{_e(notes.get((rep, r), ''))}'></i>"
                      for r in range(1, RUNGS + 1))
         rows.append(f"<div class=gr>{sq}</div>")
     finished = [v for v in grid.values() if v in ("pass", "model_failure", "test_fault")]
@@ -259,6 +269,27 @@ def discover_runs():
     return sorted(runs, key=lambda r: (r['created'], r['name']))
 
 
+def round_runs(runs):
+    """Merge attempts by cell round, not by the rerun manifest's stage flag."""
+    rounds: dict[str, Any] = {}
+    for run in runs:
+        for original in run['cells']:
+            cell = dict(original, source=run['root'])
+            key = cell.get('round', run['name'])
+            group = rounds.setdefault(key, dict(run, cells={}))
+            group.update(name=run['name'], root=run['root'], created=run['created'])
+            prior = group['cells'].get(cell['cell_id'])
+            if prior:
+                if cell['status'] in ('queued', 'running'):
+                    cell['superseded'] = prior.get('superseded', prior['status'])
+                elif prior['status'] not in ('queued', 'running') and (
+                        cell.get('finished', 0) < prior.get('finished', 0)):
+                    continue
+            group['cells'][cell['cell_id']] = cell
+    return sorted((dict(run, cells=list(run['cells'].values())) for run in rounds.values()),
+                  key=lambda r: (r['created'], r['name']))
+
+
 def runner_alive():
     try:
         pid = int((ARTIFACTS / 'runner.pid').read_text().strip())
@@ -366,7 +397,17 @@ def run_cells(name, now=None):
             elif kind in ('watchdog_stop', 'recovery', 'repetition_recovery'):
                 cell['reason'] = data.get('reason', kind)
     latest = {}
+    indices = {c['cell_id']: i for i, c in enumerate(
+        _load(root / 'manifest.json').get('cells', []))}
     for cell in cells.values():
+        classification = _load(root / f"trial-{indices[cell['cell_id']]:04}" / 'classification.json')
+        if (cell['status'] not in ('queued', 'running') and
+                (classification.get('fixture_regrade') or classification.get('regraded'))):
+            cell.update(status=classification['status'], fixture_regrade=True,
+                        reason=classification.get('reason') or classification.get('regraded')
+                        or 'keyword-fixture regrade')
+        if cell['status'] == 'test_fault_rerun':
+            cell['status'] = 'test_fault'
         if cell['status'] == 'running':
             cell['seconds'] = max(0, now - cell['started'])
         latest[cell['cell_id']] = cell
@@ -378,12 +419,13 @@ def pilot_records(cells, regrade=True):
     records = {}
     for cell in cells:
         status = cell['status']
-        if cell['family'] == 'C':
+        if cell['family'] == 'C' and not cell.get('fixture_regrade') and status not in ('queued', 'running'):
             status = regrade.get(cell['model'], {}).get(str(cell['level']), status)
         family = 'planning' if cell['family'] == 'P' else 'coding'
         records.setdefault(cell['model'], {}).setdefault(family, []).append(
             dict(status=status, seconds=cell.get('seconds'),
-                 note=f"{cell['family']}{cell['level']} replicate {cell['replicate']}"))
+                 note=f"{cell['family']}{cell['level']} replicate {cell['replicate']}"
+                 + (f"; superseded: {cell['superseded']}" if cell.get('superseded') else '')))
     return records
 
 
@@ -493,8 +535,20 @@ def _duration(seconds):
 def result_times(state, runs=None):
     """Read clocks from the same manifests used for the result columns."""
     latest = {run['kind']: run for run in (discover_runs() if runs is None else runs)}
-    return {label: journal_times(latest[kind]['root'] / 'journal.jsonl')
-            for kind, label in (('pilot', 'pilot'), ('scored', 'scored round')) if kind in latest}
+    result = {}
+    for kind, label in (('pilot', 'pilot'), ('scored', 'scored round')):
+        if kind not in latest:
+            continue
+        run = latest[kind]
+        if not any('source' in c for c in run.get('cells', [])):
+            result[label] = journal_times(run['root'] / 'journal.jsonl')
+            continue
+        timing = result.setdefault(label, {})
+        for cell in run['cells']:
+            row = timing.setdefault((cell['model'], cell['family']), dict(total=0))
+            row['total'] += cell.get('seconds') or 0
+            row['running'] = row.get('running', False) or cell['status'] == 'running'
+    return result
 
 
 def _timing_table(state, runs=None):
@@ -527,7 +581,7 @@ def render():
     sizes = state.get("model_sizes", {})
     speeds, verdicts = gate_cells(state)
     tuning, pilot, scored = (state.get(k, {}) for k in ("tuning", "pilot", "scored"))
-    all_runs = discover_runs()
+    all_runs = round_runs(discover_runs())
     control_runs = [run for run in all_runs if run['kind'] == 'controls']
     runs = [run for run in all_runs if run['kind'] != 'controls']
     control_records = pilot_records(control_runs[-1]['cells'], regrade=False) if control_runs else {}
@@ -602,7 +656,7 @@ def render():
     active = None
 
     rows_in, rows_out = [], []
-    for short, full in MODELS:
+    for short, full in subjects():
         v = verdicts.get(full, {})
         out_model = v.get("verdict") == "out"
         tps = speeds.get(full)
@@ -613,7 +667,9 @@ def render():
             gate_body += f"<div class=note>{_e(v['reason'])}</div>"
         gate_css = "bad" if out_model else "ok" if v.get("verdict") == "in" else "na"
         st = setup_text((tuning.get(full) or {}).get("setup"))
+        queued = not out_model and full not in tuning and full not in pilot and full not in scored
         row = [f"<td class=name><b>{_e(short)}</b>"
+               + ('<div class=note>queued</div>' if queued else '')
                + (f"<div class=note>{_e(st)}</div>" if st else "") + "</td>",
                f"<td class={gate_css}>{gate_body}</td>",
                _tuning_cell(tuning.get(full), out_model)]
@@ -662,10 +718,11 @@ def render():
                 '<p>Default, untuned; owner subscriptions. Separate from the local scored round.</p>',
                 '<table id=controls-smoke><tr><th>Control / cell</th><th>State</th><th>Route and model identity</th>'
                 '<th>Harness</th><th>Output tokens</th><th>Wall time</th></tr>']
-        manifest_cells = _load(control_run['root'] / 'manifest.json').get('cells', [])
-        indices = {c['cell_id']: i for i, c in enumerate(manifest_cells)}
         for cell in control_run['cells']:
-            trial = control_run['root'] / f"trial-{indices[cell['cell_id']]:04}"
+            source = cell.get('source', control_run['root'])
+            source_cells = _load(source / 'manifest.json').get('cells', [])
+            index = next(i for i, c in enumerate(source_cells) if c['cell_id'] == cell['cell_id'])
+            trial = source / f"trial-{index:04}"
             classified = _load(trial / 'classification.json')
             identity = _load(trial / 'identity.json')
             label = next((s for s, f in CONTROLS if f == cell['model']), cell['model'])

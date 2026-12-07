@@ -169,7 +169,7 @@ class PageTests(unittest.TestCase):
                 page.result_times({}, runs)
             self.assertEqual([call.args[0] for call in timing.call_args_list], [pilot, scored])
 
-    def make_run(self, root, name, cells, done=0, active=False, **manifest):
+    def make_run(self, root, name, cells, done=0, active=False, outcome='pass', **manifest):
         run = root / name
         run.mkdir()
         (run / 'manifest.json').write_text(json.dumps(dict(cells=cells, **manifest)))
@@ -179,7 +179,7 @@ class PageTests(unittest.TestCase):
                                data=dict(attempt_id=cell['attempt_id'], state='running')))
             if index < done:
                 events.append(dict(kind='provisional', timestamp=70 + index * 120,
-                                   data=dict(attempt_id=cell['attempt_id'], outcome='pass')))
+                                   data=dict(attempt_id=cell['attempt_id'], outcome=outcome)))
         (run / 'journal.jsonl').write_text('\n'.join(map(json.dumps, events)) + '\n{')
         return run
 
@@ -190,6 +190,67 @@ class PageTests(unittest.TestCase):
                      family=family, level=level, replicate=rep)
                 for rep in range(1, 4) for model in models for family in ('P', 'C')
                 for level in range(1, 17)]
+
+    def test_round_merges_576_cells_and_ten_rerun_attempts(self):
+        import os
+        for done in (0, 10):
+            with self.subTest(done=done), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                cells = [dict(c, round='original') for c in self.scored_cells()]
+                original = self.make_run(root, 'original', cells, done=576, scored=True)
+                rerun = [dict(c, attempt_id=c['attempt_id'] + ':rerun') for c in cells[:10]]
+                self.make_run(root, 'rerun', rerun, done=done, active=not done,
+                              outcome='model_failure', scored=True)
+                os.utime(original / 'manifest.json', (1, 1))
+                (root / 'runner.pid').write_text(str(os.getpid()))
+                with patch.object(page, 'ARTIFACTS', root), \
+                        patch.object(page, 'gate_cells', return_value=({}, {})):
+                    merged = page.round_runs(page.discover_runs())
+                    text = page.render()
+                self.assertEqual(len(merged), 1)
+                actual = {c['cell_id']: c for c in merged[0]['cells']}
+                self.assertEqual(len(actual), 576)
+                self.assertEqual(sum(c['attempt_id'].endswith(':rerun') for c in actual.values()), 10)
+                for cell in cells[10:]:
+                    self.assertEqual(actual[cell['cell_id']]['status'], 'pass')
+                    self.assertEqual(actual[cell['cell_id']]['attempt_id'], cell['attempt_id'])
+                self.assertEqual(text.split('<div class=wrap><table>')[1].split('</table>')[0].count("title='level"), 576)
+                if done:
+                    self.assertEqual(sum(c['status'] == 'model_failure' for c in actual.values()), 10)
+                    self.assertIn('48/48 done · 38 passed', text)
+                    self.assertIn('576 of 576 done', text)
+                else:
+                    self.assertIn('566 of 576 done', text)
+                    self.assertEqual(text.count("superseded: pass'>"), 10)
+                    self.assertIn('running; superseded: pass', text)
+
+    def test_subjects_come_from_brief_and_unrun_subject_is_queued(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'BRIEF.md').write_text(
+                '## Subjects\n\n| Model | Engine |\n|---|---|\n'
+                '| qwen4:35b-a3b-nvfp4 | Ollama |\n| brand-new | MLX |\n\n## Other\n')
+            with patch.object(page, 'REPO', root), patch.object(page, 'ARTIFACTS', root):
+                text = page.render()
+            self.assertIn('<b>Qwen4</b><div class=note>queued</div>', text)
+            self.assertIn('<b>Brand-new</b><div class=note>queued</div>', text)
+            self.assertNotIn('<b>Laguna-S-2.1</b>', text)
+
+    def test_fixture_regrade_classification_overrides_journal(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cells = [dict(c, round='round') for c in self.scored_cells()[:1]]
+            run = self.make_run(root, 'round', cells, done=1, scored=True)
+            trial = run / 'trial-0000'
+            trial.mkdir()
+            (trial / 'classification.json').write_text(json.dumps(dict(
+                status='model_failure', fixture_regrade={'output': 'offline-regrade.json'})))
+            with patch.object(page, 'ARTIFACTS', root):
+                result = page.run_cells('round')[0]
+                text = page.render()
+            self.assertEqual(result['status'], 'model_failure')
+            self.assertEqual(result['seconds'], 60)
+            self.assertIn('1/1 done · 0 passed', text)
 
     def test_live_scored_run_ignores_stale_page_state_and_older_scored(self):
         with tempfile.TemporaryDirectory() as tmp:
