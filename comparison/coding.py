@@ -742,7 +742,15 @@ def grade(submission, level, bundle):
     actual = data["outcomes"]
     if not isinstance(actual, dict):
         return dict(result, **{"class": "test_fault", "reason": "grader_outcomes_protocol"})
-    failed = [k for k in expected if encoded(actual.get(k)) != encoded(expected[k])]
+    def without_messages(value):
+        if isinstance(value, dict):
+            return {k: without_messages(v) for k, v in value.items() if k != "message"}
+        if isinstance(value, list):
+            return [without_messages(v) for v in value]
+        return value
+
+    failed = [k for k in expected
+              if encoded(without_messages(actual.get(k))) != encoded(without_messages(expected[k]))]
     clause_results = {k: k not in failed for k in manifest["clauses"]}
     return dict(result, **{"class": "model_failure" if failed else "pass", "failed_tests": failed,
                            "clause_results": clause_results, "passed_clauses": sum(clause_results.values()),

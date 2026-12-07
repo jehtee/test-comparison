@@ -349,6 +349,10 @@ def run_cells(name, now=None):
             elif kind == 'provisional':
                 cell['finished'] = event['timestamp']
                 grading = data.get('grading', {})
+                classification = _load(Path(data['evidence']) / 'classification.json') if data.get('evidence') else {}
+                if classification.get('regraded'):
+                    grading = classification
+                    data = dict(data, outcome=classification['status'], reason=classification['regraded'])
                 cell.update(status=data['outcome'],
                             reason=data.get('reason') or grading.get('reason') or cell.get('reason')
                             or 'model ended; graded ' + data['outcome'])

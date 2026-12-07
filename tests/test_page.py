@@ -37,6 +37,30 @@ class PageTests(unittest.TestCase):
             self.assertIn('2.0 min', active or '')
             self.assertEqual(html.count('data-state='), 3)
 
+    def test_stored_regrade_overrides_journal_without_changing_clock(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            run = root / 'scored-example'
+            trial = run / 'trial-0000'
+            trial.mkdir(parents=True)
+            cell = dict(attempt_id='a', cell_id='a', model='model',
+                        family='C', level=1, replicate=2)
+            (run / 'manifest.json').write_text(json.dumps({'cells': [cell]}))
+            events = [dict(kind='transition', timestamp=10,
+                           data=dict(attempt_id='a', state='running')),
+                      dict(kind='provisional', timestamp=20,
+                           data=dict(attempt_id='a', outcome='model_failure', evidence=str(trial)))]
+            (run / 'journal.jsonl').write_text('\n'.join(map(json.dumps, events)))
+            classification = trial / 'classification.json'
+            classification.write_text(json.dumps(dict(status='pass')))
+            with patch.object(page, 'ARTIFACTS', root):
+                self.assertEqual(page.run_cells(run.name)[0]['status'], 'model_failure')
+                classification.write_text(json.dumps(dict(status='pass', regraded='message-insensitive check')))
+                result = page.run_cells(run.name)[0]
+            self.assertEqual(result['status'], 'pass')
+            self.assertEqual(result['seconds'], 10)
+            self.assertIn('message-insensitive', result['reason'])
+
     def test_pilot_regrade_not_partial_check(self):
         cells = [dict(model='model', family='C', level=i, replicate=1,
                       status='model_failure') for i in range(1, 17)]

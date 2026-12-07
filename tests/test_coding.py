@@ -188,6 +188,22 @@ class CodingTests(unittest.TestCase):
             self.assertEqual(c.grade(path, 16, self.bundle)["class"], "model_failure")
         self.assertEqual(c.grade(self.root / "missing.py", 16, self.bundle)["class"], "model_failure")
 
+    def test_exception_message_only_difference_passes(self):
+        path = self.root / "different-message.py"
+        source = c.reference_source(16)
+        self.assertIn('ValueError("invalid")', source)
+        path.write_text(source.replace('ValueError("invalid")', 'ValueError("different wording")'))
+        result = c.grade(path, 16, self.bundle)
+        self.assertEqual(result["class"], "pass", result)
+
+    def test_different_exception_type_fails(self):
+        path = self.root / "different-error.py"
+        source = c.reference_source(16)
+        path.write_text(source.replace('raise ValueError("invalid")', 'raise TypeError("invalid")'))
+        result = c.grade(path, 16, self.bundle)
+        self.assertEqual(result["class"], "model_failure", result)
+        self.assertIn("C01", result["failed_tests"])
+
     def test_numeric_result_types_not_coerced(self):
         path = self.root / "floats.py"
         source = c.reference_source(16)
