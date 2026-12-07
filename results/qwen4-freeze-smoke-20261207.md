@@ -14,4 +14,6 @@ Smoke uses existing comparison.pilot --smoke --smoke-models qwen4:35b-a3b-nvfp4,
 
 Evidence directory: /Users/sherlock/.hermes/artifacts/test-comparison/smoke-qwen4-20261207
 PID file: /Users/sherlock/.hermes/artifacts/test-comparison/runner.pid
-Classification and evidence will be retained in journal.jsonl and trial-0000 / trial-0001 (classification.json, grading-summary.json, worker logs and identity telemetry). Completion requires both cells classified; launch alone is not a completed smoke. Sponsor review remains required; no next round is authorized automatically.
+Launched with nohup; PID 24101 was written and read back from runner.pid. The single delayed startup check found that the process had already exited; retained artifacts confirm successful completion, not a startup failure. (The initial inspection script used the wrong journal envelope key; artifact inspection corrected that observer error without rerunning inference.)
+
+Result: P1 pass; C1 pass. Both classification.json files retain evidence, submission checks and model/tool telemetry. summary.json records outcomes [pass, pass], smoke true, scored false and calibration_approved false. Journal and trial artifacts are retained in the evidence directory above. No automatic next round was started; sponsor review remains required.
