@@ -39,6 +39,36 @@ class ControlTests(unittest.TestCase):
                 self.assertEqual(config['provider'], cell['route'])
             self.assertEqual(len(Runner(Journal(root / 'journal.jsonl')).state()['cells']), 4)
 
+    def test_resume_skips_classifications_and_preserves_summary(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / 'controls'
+            cells = controls.prepare_run(root, controls=('claude-sonnet-5-5',))
+            first = root / 'trial-0000/classification.json'
+            controls.dump(first, dict(status='pass', aggregate_tokens=17, wall_seconds=2))
+            before = first.read_bytes()
+
+            def worker(command, cwd, log, *args, **kwargs):
+                self.assertEqual(log.parent.name, 'trial-0001')
+                config = json.loads((log.parent / 'config.json').read_text())
+                controls.record_identity(log.parent, config, config['model'])
+                controls.dump(log.parent / 'samples.json', [dict(tokens=42, usage_source='aggregate')])
+                return dict(outcome='pass', reason='normal_exit')
+
+            with patch.object(controls, 'monitor_process', side_effect=worker) as monitor, \
+                    patch('comparison.pilot.grade', return_value=dict(status='pass')), patch.object(page, 'main'):
+                controls.execute(root)
+                monitor.assert_called_once()
+                monitor.reset_mock()
+                controls.execute(root)
+                monitor.assert_not_called()
+            self.assertEqual(first.read_bytes(), before)
+            summary = json.loads((root / 'summary.json').read_text())
+            self.assertEqual(summary['outcomes'], {'pass': 2, 'model_failure': 0, 'test_fault': 0})
+            self.assertEqual([c['aggregate_tokens'] for c in summary['cells']], [17, 42])
+            self.assertTrue(summary['acceptance_met'])
+            state = Runner(Journal(root / 'journal.jsonl')).state()
+            self.assertTrue(all(state['attempts'][c['attempt_id']]['outcome'] == 'pass' for c in cells))
+
     def test_launch_accepts_positional_root(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()

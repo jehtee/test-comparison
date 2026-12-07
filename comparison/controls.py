@@ -282,20 +282,32 @@ def claude_worker(config_path):
     dump(root / 'worker-result.json', dict(result, samples=recorder.samples))
 
 
-def prepare_run(root, controls=CONTROLS):
+def prepare_run(root, controls=CONTROLS, scored_source=None):
     from comparison.pilot import prepare
+    seeds = None
+    if scored_source is not None:
+        source = json.loads((scored_source / 'manifest.json').read_text())
+        seeds = {(c['family'], c['level'], c['replicate']): c['seed'] for c in source['cells']}
+        if not source.get('scored') or not seeds:
+            raise ValueError('controls require a nonempty scored source')
     root.mkdir(parents=True, exist_ok=False)
-    cells = queue_cells(root.name, {}, CONTROL_ROUTES, controls=controls, subjects=(), levels=range(1, 2), replicates=range(1, 2))
+    cells = queue_cells(root.name, {}, CONTROL_ROUTES, controls=controls, subjects=(),
+                        levels=range(1, max(k[1] for k in seeds) + 1) if seeds else range(1, 2),
+                        replicates=range(1, max(k[2] for k in seeds) + 1) if seeds else range(1, 2))
+    if seeds is not None:
+        cells = [c for c in cells if (c['family'], c['level'], c['replicate']) in seeds]
     for index, cell in enumerate(cells):
         # Exactly the scored round's fixture seeds, not a new smoke fixture.
-        cell['seed'] = 2010000 + cell['replicate'] * 1000 + (100 if cell['family'] == 'C' else 0) + cell['level']
+        cell['seed'] = (seeds[(cell['family'], cell['level'], cell['replicate'])] if seeds else
+                        2010000 + cell['replicate'] * 1000 + (100 if cell['family'] == 'C' else 0) + cell['level'])
         trial = root / f'trial-{index:04}'
         prepare(trial, cell, {})
         config = json.loads((trial / 'config.json').read_text())
         config.pop('tuning_setup')
         config.update(control=True, provider=cell['route'], generation_ceiling=GENERATION_CEILING)
         dump(trial / 'config.json', config)
-    dump(root / 'manifest.json', dict(kind='controls', smoke=True, scored=False, cells=cells,
+    dump(root / 'manifest.json', dict(kind='controls', smoke=scored_source is None, scored=False, cells=cells,
+                                    scored_source=str(scored_source) if scored_source else None,
                                     setup='default, untuned', generation_ceiling=GENERATION_CEILING))
     Runner(Journal(root / 'journal.jsonl')).enqueue(cells)
     return cells
@@ -310,6 +322,13 @@ def execute(root):
     outcomes = []
     for index, cell in enumerate(cells):
         trial, attempt = root / f'trial-{index:04}', cell['attempt_id']
+        classification = trial / 'classification.json'
+        if classification.exists():
+            graded = json.loads(classification.read_text())
+            if runner.state()['attempts'][attempt]['state'] not in ('provisional', 'final'):
+                runner.outcome(attempt, graded['status'], reason=graded.get('reason'), evidence=str(trial), grading=graded)
+            outcomes.append(dict(cell, **graded))
+            continue
         graded: dict[str, Any]
         started = time.monotonic()
         try:
@@ -360,6 +379,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('root', type=Path)
     parser.add_argument('--prepare', action='store_true')
+    parser.add_argument('--scored-source', type=Path, help='prepare the exact scored task/level/replicate seeds')
     parser.add_argument('--mcp', action='store_true')
     parser.add_argument('--claude-worker', action='store_true')
     args = parser.parse_args()
@@ -369,7 +389,7 @@ def main():
     elif args.claude_worker:
         claude_worker(root)
     elif args.prepare:
-        prepare_run(root)
+        prepare_run(root, scored_source=args.scored_source.resolve() if args.scored_source else None)
     else:
         execute(root)
 

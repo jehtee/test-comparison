@@ -657,7 +657,8 @@ def render():
     out.append(check_html)
     if control_runs:
         control_run = control_runs[-1]
-        out += ['<h2>Controls smoke</h2>',
+        heading = 'Controls smoke' if _load(control_run['root'] / 'manifest.json').get('smoke') else 'Controls round'
+        out += [f'<h2>{heading}</h2>',
                 '<p>Default, untuned; owner subscriptions. Separate from the local scored round.</p>',
                 '<table id=controls-smoke><tr><th>Control / cell</th><th>State</th><th>Route and model identity</th>'
                 '<th>Harness</th><th>Output tokens</th><th>Wall time</th></tr>']
