@@ -366,11 +366,11 @@ def prepare_trial(root, model, cell, setup, holdout=False):
     return fixture
 
 
-def checked_manifest(path, runtime_options):
+def checked_manifest(path, runtime_options, subjects=None):
     """Read an explicit capability export; no inferred server option semantics."""
     manifest = json.loads(external(path).read_text())
-    if set(manifest.get('routes', {})) != set(ELIGIBLE):
-        raise TestFault('manifest must name the exact six eligible subjects')
+    if set(manifest.get('routes', {})) != set(subjects or ELIGIBLE):
+        raise TestFault('manifest must name the exact selected eligible subjects')
     from comparison.runtime import checked_tuning_kwargs
     # Validation uses the discovered allowlist without constructing an agent.
     for model, route in manifest['routes'].items():
@@ -471,8 +471,9 @@ def probe_worker(path):
 
 
 class Tuning:
-    def __init__(self, root, manifest, notifier=None):
+    def __init__(self, root, manifest, notifier=None, subjects=None):
         self.root, self.manifest = root, manifest
+        self.subjects = tuple(subjects or ELIGIBLE)
         self.journal = Journal(root / 'journal.jsonl')
         self.runner = Runner(self.journal)
         self.notifier = notifier
@@ -480,7 +481,7 @@ class Tuning:
         self.progress: dict = {m: dict(done=0, total=4 * manifest.get('routes', {}).get(m, {}).get('setup_count', 6) + 4,
                                 setup_count=manifest.get('routes', {}).get(m, {}).get('setup_count', 6),
                                 running=False, setup=None, note='queued')
-                         for m in ELIGIBLE}
+                         for m in self.subjects}
         self.current = None
         self.carried = {}
         self.reruns = set()
@@ -582,7 +583,7 @@ class Tuning:
         return monitored
 
     def speed(self, model, index, setup, route):
-        root = self.root / ('subject-' + str(ELIGIBLE.index(model))) / ('speed-' + str(index))
+        root = self.root / ('subject-' + str(self.subjects.index(model))) / ('speed-' + str(index))
         root.mkdir(parents=True)
         attempt = self.begin(root, model, 'speed', setup, candidate=index)
         from comparison.gates import telemetry
@@ -619,7 +620,7 @@ class Tuning:
         name = ('holdout' if holdout else 'search') + '-' + str(index) + '-' + cell
         if getattr(self, 'retrying', False):
             name += '-retry'
-        root = self.root / ('subject-' + str(ELIGIBLE.index(model))) / name
+        root = self.root / ('subject-' + str(self.subjects.index(model))) / name
         fixture = prepare_trial(root, model, cell, setup, holdout)
         budget = {'tokens': GENERATION_CEILING, 'source': 'fixed per-trial completion tokens'}
         config = json.loads((root / 'config.json').read_text())
@@ -699,8 +700,8 @@ class Tuning:
             model = old['model']
             route = self.manifest['routes'][model]
             setup = candidates(route['options'])[old['candidate']]
-            engine = 'ollama' if model in ('inkling-2-mini', 'qwen3.8-flash-next:125b-mlx') else 'mlx'
-            subject = self.root / ('subject-' + str(ELIGIBLE.index(model)))
+            engine = 'ollama' if model in ('inkling-2-mini', 'qwen3.8-flash-next:125b-mlx', 'qwen4:35b-a3b-nvfp4') else 'mlx'
+            subject = self.root / ('subject-' + str(self.subjects.index(model)))
             try:
                 controller(subject, 'retry-switch', 'switch', '--engine', engine, model)
                 self.retrying = True
@@ -738,12 +739,12 @@ class Tuning:
         from comparison.gates import controller, telemetry
         self.notice('progress', 'Step 4 tuning started; all classifications remain provisional')
         validate_corpus(self.root / 'checker-validation')
-        for model in ELIGIBLE:
+        for model in self.subjects:
             route = self.manifest['routes'][model]
-            subject = self.root / ('subject-' + str(ELIGIBLE.index(model)))
+            subject = self.root / ('subject-' + str(self.subjects.index(model)))
             subject.mkdir()
             self.notice('progress', 'Before loading eligible subject', model=model)
-            engine = 'ollama' if model in ('inkling-2-mini', 'qwen3.8-flash-next:125b-mlx') else 'mlx'
+            engine = 'ollama' if model in ('inkling-2-mini', 'qwen3.8-flash-next:125b-mlx', 'qwen4:35b-a3b-nvfp4') else 'mlx'
             controller(subject, 'switch', 'switch', '--engine', engine, model)
             identity = telemetry(subject, 'loaded-identity', model)
             if identity['engine'] != engine:
@@ -828,7 +829,7 @@ class Tuning:
                   'Status: ' + ('stopped before pilot — ' + reason if reason else 'tuning complete; pilot not launched'),
                   'All outcomes are provisional; sponsor adjudications have not been fabricated.',
                   'Evidence: `' + str(self.root) + '`', '', '## Frozen setups', '']
-        for model in ELIGIBLE:
+        for model in self.subjects:
             report.append('- `' + model + '`: ' + (json.dumps(self.frozen[model]['setup'], sort_keys=True)
                           if model in self.frozen and 'setup' in self.frozen[model] else 'not frozen; inconclusive'))
         report += ['', '## Attempts', '', '| Attempt | Provisional result | Evidence |', '|---|---|---|']
@@ -872,6 +873,8 @@ def commit_status(text):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--manifest', type=Path)
+    parser.add_argument('--subject', choices=(*ELIGIBLE, 'qwen4:35b-a3b-nvfp4'),
+                        help='tune only this admitted subject; manifest must match')
     parser.add_argument('--carry-from', type=Path, help='reuse completed trials from an identical manifest')
     parser.add_argument('--artifacts', type=Path)
     parser.add_argument('--validate-only', action='store_true', help='synthetic references/mutants only; no subjects')
@@ -897,7 +900,8 @@ def main():
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
         raise SystemExit('another tuning controller owns step4.lock')
-    tuning = Tuning(root, {})
+    subjects = (args.subject,) if args.subject else ELIGIBLE
+    tuning = Tuning(root, {}, subjects=subjects)
     reason = None
     try:
         if args.manifest is None:
@@ -907,7 +911,7 @@ def main():
         described = subprocess.check_output([str(REPO / 'bin/hermes-runtime'), 'comparison.runtime', '--describe-options'], cwd=REPO, text=True)
         options = json.loads(described)
         dump(root / 'runtime-options.json', options)
-        tuning = Tuning(root, checked_manifest(args.manifest, options))
+        tuning = Tuning(root, checked_manifest(args.manifest, options, subjects), subjects=subjects)
         dump(root / 'manifest.json', tuning.manifest)
         if args.carry_from:
             tuning.carry(args.carry_from)
