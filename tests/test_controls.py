@@ -32,11 +32,20 @@ class ControlTests(unittest.TestCase):
                 config = json.loads((root / f'trial-{i:04}' / 'config.json').read_text())
                 equivalent = next(c for c in scored if c['family'] == cell['family'] and c['level'] == 1 and c['replicate'] == 1)
                 self.assertEqual(cell['seed'], equivalent['seed'])
-                self.assertEqual(config['generation_ceiling'], 100000)
+                self.assertEqual(config['generation_ceiling'], 300_000)
+                self.assertEqual(config['generation_ceiling'], controls.RUNAWAY_BACKSTOP)
                 self.assertTrue(config['control'])
                 self.assertNotIn('tuning_setup', config)
                 self.assertEqual(config['provider'], cell['route'])
             self.assertEqual(len(Runner(Journal(root / 'journal.jsonl')).state()['cells']), 4)
+
+    def test_launch_accepts_positional_root(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            with patch.object(sys, 'argv', ['comparison.controls', str(root)]), \
+                    patch.object(controls, 'execute') as execute:
+                controls.main()
+            execute.assert_called_once_with(root)
 
     def test_subscription_rejects_key_fallback_and_other_host(self):
         runtime = dict(provider='openai-codex', api_mode='codex_responses',

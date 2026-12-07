@@ -14,14 +14,14 @@ import sys
 import time
 from typing import Any
 
-from comparison.runner import (CONTROLS, CONTROL_ROUTES, Journal, Runner, Watchdog,
+from comparison.runner import (CONTROLS, CONTROL_ROUTES, RUNAWAY_BACKSTOP, Journal, Runner, Watchdog,
                                cancel_tree, cell_evidence,
                                monitor_process, queue_cells)
 from comparison.runtime import Broker, GenerationCeiling, Recorder, dump
 
 REPO = Path(__file__).resolve().parents[1]
 ARTIFACTS = Path.home() / '.hermes/artifacts/test-comparison'
-GENERATION_CEILING = 100_000
+GENERATION_CEILING = RUNAWAY_BACKSTOP
 
 
 def validate_subscription(runtime, config):
