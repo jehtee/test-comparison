@@ -195,7 +195,8 @@ def run_gate(root, model, journal, notifier):
     batches = prepare(root, model)
     runner = Runner(journal)
     began = time.monotonic()
-    engine = 'ollama' if model in ('inkling-2-mini', 'qwen3.8-flash-next:125b-mlx') else 'mlx'
+    engine = 'ollama' if model in ('inkling-2-mini', 'qwen3.8-flash-next:125b-mlx',
+                                 'qwen4:35b-a3b-nvfp4') else 'mlx'
     controller(root, 'switch', 'switch', '--engine', engine, model)
     load_seconds = time.monotonic() - began
     before = telemetry(root, 'identity-before', model)
@@ -322,6 +323,8 @@ def run_flash_gate(root):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('destination', type=Path)
+    parser.add_argument('--subject', choices=(*SUBJECTS, 'qwen4:35b-a3b-nvfp4'),
+                        help='run only this subject; leave the default roster unchanged')
     parser.add_argument('--local-notices', action='store_true',
                         help='initial gates only: confirm notices in a local-only sink')
     parser.add_argument('--board-folder', type=Path)
@@ -351,7 +354,10 @@ def main():
                 raise SystemExit('Local start notice unconfirmed; blocked before inferctl.')
             raise SystemExit('Work board start unconfirmed; blocked before inferctl. '
                              'Real collector-schema integration remains unresolved.')
-        run_subjects(root, journal, notifier)
+        if args.subject:
+            run_subjects(root, journal, notifier, subjects=(args.subject,))
+        else:
+            run_subjects(root, journal, notifier)
         failed = False
     except BaseException as exc:
         notifier.send('fault/stall', step='initial-gates', error=str(exc))
@@ -360,11 +366,11 @@ def main():
         notifier.send('end', step='initial-gates', status='failed' if failed else 'done')
 
 
-def run_subjects(root, journal, notifier):
+def run_subjects(root, journal, notifier, subjects=SUBJECTS):
     sources = {str(p.relative_to(REPO)): hashlib.sha256(p.read_bytes()).hexdigest()
                for p in sorted((REPO / 'comparison').glob('*.py'))}
     reports = json.loads((root / 'gate-summary.json').read_text()) if (root / 'gate-summary.json').exists() else {}
-    for index, model in enumerate(SUBJECTS, 1):
+    for index, model in enumerate(subjects, 1):
         if model not in reports:
             destination = root / f'{index:02d}'
             retry = 0
