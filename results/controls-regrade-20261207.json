@@ -1,0 +1,1570 @@
+{
+  "run": "/Users/sherlock/.hermes/artifacts/test-comparison/controls-full-20261207T1328",
+  "no_model_calls": true,
+  "regraded": [
+    {
+      "trial": "trial-0021",
+      "cell": {
+        "cell_id": "controls-full-20261207T1328:claude-sonnet-5-5:C6:1",
+        "attempt_id": "controls-full-20261207T1328:claude-sonnet-5-5:C6:1:1",
+        "round": "controls-full-20261207T1328",
+        "model": "claude-sonnet-5-5",
+        "family": "C",
+        "level": 6,
+        "replicate": 1,
+        "setup_hash": "default-untuned",
+        "route": "claude-subscription",
+        "control": true,
+        "seed": 2011106,
+        "retry": 0
+      },
+      "old": {
+        "reason": "missing_or_unsafe_submission",
+        "status": "model_failure"
+      },
+      "new": {
+        "reason": "C16, boundaries",
+        "status": "model_failure",
+        "failed_tests": [
+          "C16",
+          "boundaries"
+        ],
+        "clause_results": {
+          "C01": true,
+          "C02": true,
+          "C03": true,
+          "C04": true,
+          "C05": true,
+          "C06": true,
+          "C07": true,
+          "C08": true,
+          "C09": true,
+          "C10": true,
+          "C11": true,
+          "C12": true,
+          "C13": true,
+          "C14": true,
+          "C15": true,
+          "C16": false
+        },
+        "passed_clauses": 15,
+        "expected_sha256": "3be39f801ad625e4a86dcd90364a995bd15ebe9946285def3de4d15a8c0932bf",
+        "submission_exists": true
+      },
+      "submission_sha256": "3c924be3a233af7a4164d240d19c41a2b84f8b3b9b8599bd7b28bb17071669c7"
+    },
+    {
+      "trial": "trial-0022",
+      "cell": {
+        "cell_id": "controls-full-20261207T1328:claude-sonnet-5-5:C7:1",
+        "attempt_id": "controls-full-20261207T1328:claude-sonnet-5-5:C7:1:1",
+        "round": "controls-full-20261207T1328",
+        "model": "claude-sonnet-5-5",
+        "family": "C",
+        "level": 7,
+        "replicate": 1,
+        "setup_hash": "default-untuned",
+        "route": "claude-subscription",
+        "control": true,
+        "seed": 2011107,
+        "retry": 0
+      },
+      "old": {
+        "reason": "missing_or_unsafe_submission",
+        "status": "model_failure"
+      },
+      "new": {
+        "reason": "C16, boundaries",
+        "status": "model_failure",
+        "failed_tests": [
+          "C16",
+          "boundaries"
+        ],
+        "clause_results": {
+          "C01": true,
+          "C02": true,
+          "C03": true,
+          "C04": true,
+          "C05": true,
+          "C06": true,
+          "C07": true,
+          "C08": true,
+          "C09": true,
+          "C10": true,
+          "C11": true,
+          "C12": true,
+          "C13": true,
+          "C14": true,
+          "C15": true,
+          "C16": false,
+          "C17": true,
+          "C18": true
+        },
+        "passed_clauses": 17,
+        "expected_sha256": "7f8ae7425d648bae2f568f3664d4cbe1075fa026cbea4a689ff2b768b6021acd",
+        "submission_exists": true
+      },
+      "submission_sha256": "bb581eccea7ff9850da57538f29c38cbe57dd51576a80be90f886d240abd6da3"
+    },
+    {
+      "trial": "trial-0023",
+      "cell": {
+        "cell_id": "controls-full-20261207T1328:claude-sonnet-5-5:C8:1",
+        "attempt_id": "controls-full-20261207T1328:claude-sonnet-5-5:C8:1:1",
+        "round": "controls-full-20261207T1328",
+        "model": "claude-sonnet-5-5",
+        "family": "C",
+        "level": 8,
+        "replicate": 1,
+        "setup_hash": "default-untuned",
+        "route": "claude-subscription",
+        "control": true,
+        "seed": 2011108,
+        "retry": 0
+      },
+      "old": {
+        "reason": "missing_or_unsafe_submission",
+        "status": "model_failure"
+      },
+      "new": {
+        "reason": "C16, boundaries",
+        "status": "model_failure",
+        "failed_tests": [
+          "C16",
+          "boundaries"
+        ],
+        "clause_results": {
+          "C01": true,
+          "C02": true,
+          "C03": true,
+          "C04": true,
+          "C05": true,
+          "C06": true,
+          "C07": true,
+          "C08": true,
+          "C09": true,
+          "C10": true,
+          "C11": true,
+          "C12": true,
+          "C13": true,
+          "C14": true,
+          "C15": true,
+          "C16": false,
+          "C17": true,
+          "C18": true,
+          "C19": true,
+          "C20": true
+        },
+        "passed_clauses": 19,
+        "expected_sha256": "1f143bae8544962b8e5213d131d9ceff808857dca8268d64e0df1642c3111dc1",
+        "submission_exists": true
+      },
+      "submission_sha256": "9eed1edbe0a85631ad3b28aed6eb067eeda30757643057432ce841c3f9274d17"
+    },
+    {
+      "trial": "trial-0024",
+      "cell": {
+        "cell_id": "controls-full-20261207T1328:claude-sonnet-5-5:C9:1",
+        "attempt_id": "controls-full-20261207T1328:claude-sonnet-5-5:C9:1:1",
+        "round": "controls-full-20261207T1328",
+        "model": "claude-sonnet-5-5",
+        "family": "C",
+        "level": 9,
+        "replicate": 1,
+        "setup_hash": "default-untuned",
+        "route": "claude-subscription",
+        "control": true,
+        "seed": 2011109,
+        "retry": 0
+      },
+      "old": {
+        "reason": "missing_or_unsafe_submission",
+        "status": "model_failure"
+      },
+      "new": {
+        "reason": "C16, boundaries",
+        "status": "model_failure",
+        "failed_tests": [
+          "C16",
+          "boundaries"
+        ],
+        "clause_results": {
+          "C01": true,
+          "C02": true,
+          "C03": true,
+          "C04": true,
+          "C05": true,
+          "C06": true,
+          "C07": true,
+          "C08": true,
+          "C09": true,
+          "C10": true,
+          "C11": true,
+          "C12": true,
+          "C13": true,
+          "C14": true,
+          "C15": true,
+          "C16": false,
+          "C17": true,
+          "C18": true,
+          "C19": true,
+          "C20": true,
+          "C21": true,
+          "C22": true
+        },
+        "passed_clauses": 21,
+        "expected_sha256": "bbf49eac2279bd06993e69f38b9c0bd245769fb9cd755ca3777cf20f0328ae2b",
+        "submission_exists": true
+      },
+      "submission_sha256": "66c4d66bd19305db2835232d51e717205a664605cf0ae94a8986eb920be592c7"
+    },
+    {
+      "trial": "trial-0025",
+      "cell": {
+        "cell_id": "controls-full-20261207T1328:claude-sonnet-5-5:C10:1",
+        "attempt_id": "controls-full-20261207T1328:claude-sonnet-5-5:C10:1:1",
+        "round": "controls-full-20261207T1328",
+        "model": "claude-sonnet-5-5",
+        "family": "C",
+        "level": 10,
+        "replicate": 1,
+        "setup_hash": "default-untuned",
+        "route": "claude-subscription",
+        "control": true,
+        "seed": 2011110,
+        "retry": 0
+      },
+      "old": {
+        "reason": "missing_or_unsafe_submission",
+        "status": "model_failure"
+      },
+      "new": {
+        "reason": "C16, boundaries",
+        "status": "model_failure",
+        "failed_tests": [
+          "C16",
+          "boundaries"
+        ],
+        "clause_results": {
+          "C01": true,
+          "C02": true,
+          "C03": true,
+          "C04": true,
+          "C05": true,
+          "C06": true,
+          "C07": true,
+          "C08": true,
+          "C09": true,
+          "C10": true,
+          "C11": true,
+          "C12": true,
+          "C13": true,
+          "C14": true,
+          "C15": true,
+          "C16": false,
+          "C17": true,
+          "C18": true,
+          "C19": true,
+          "C20": true,
+          "C21": true,
+          "C22": true,
+          "C23": true,
+          "C24": true
+        },
+        "passed_clauses": 23,
+        "expected_sha256": "38b4af8a275d050288ffc062c2905416a3a978d1368204bcd4ae37c4699e5698",
+        "submission_exists": true
+      },
+      "submission_sha256": "efc16871746f35ad0ab4e6314142ea2805ba97b9c5efe2ca371f6fba54fa0c61"
+    },
+    {
+      "trial": "trial-0027",
+      "cell": {
+        "cell_id": "controls-full-20261207T1328:claude-sonnet-5-5:C12:1",
+        "attempt_id": "controls-full-20261207T1328:claude-sonnet-5-5:C12:1:1",
+        "round": "controls-full-20261207T1328",
+        "model": "claude-sonnet-5-5",
+        "family": "C",
+        "level": 12,
+        "replicate": 1,
+        "setup_hash": "default-untuned",
+        "route": "claude-subscription",
+        "control": true,
+        "seed": 2011112,
+        "retry": 0
+      },
+      "old": {
+        "reason": "missing_or_unsafe_submission",
+        "status": "model_failure"
+      },
+      "new": {
+        "reason": "C25, C28, boundaries, seed:2011112:0, seed:2011112:1, seed:2011112:2, seed:2011112:3",
+        "status": "model_failure",
+        "failed_tests": [
+          "C25",
+          "C28",
+          "boundaries",
+          "seed:2011112:0",
+          "seed:2011112:1",
+          "seed:2011112:2",
+          "seed:2011112:3"
+        ],
+        "clause_results": {
+          "C01": true,
+          "C02": true,
+          "C03": true,
+          "C04": true,
+          "C05": true,
+          "C06": true,
+          "C07": true,
+          "C08": true,
+          "C09": true,
+          "C10": true,
+          "C11": true,
+          "C12": true,
+          "C13": true,
+          "C14": true,
+          "C15": true,
+          "C16": true,
+          "C17": true,
+          "C18": true,
+          "C19": true,
+          "C20": true,
+          "C21": true,
+          "C22": true,
+          "C23": true,
+          "C24": true,
+          "C25": false,
+          "C26": true,
+          "C27": true,
+          "C28": false
+        },
+        "passed_clauses": 26,
+        "expected_sha256": "ac14354281a9980ee2a4c58f30220caacbaf4d43c73da95b0aa5f4250088b469",
+        "submission_exists": true
+      },
+      "submission_sha256": "fa869992e4a93998c2cfd4c84cdf51f6c57fd94c1ed8514c319da0d2e0efcde6"
+    },
+    {
+      "trial": "trial-0028",
+      "cell": {
+        "cell_id": "controls-full-20261207T1328:claude-sonnet-5-5:C13:1",
+        "attempt_id": "controls-full-20261207T1328:claude-sonnet-5-5:C13:1:1",
+        "round": "controls-full-20261207T1328",
+        "model": "claude-sonnet-5-5",
+        "family": "C",
+        "level": 13,
+        "replicate": 1,
+        "setup_hash": "default-untuned",
+        "route": "claude-subscription",
+        "control": true,
+        "seed": 2011113,
+        "retry": 0
+      },
+      "old": {
+        "reason": "missing_or_unsafe_submission",
+        "status": "model_failure"
+      },
+      "new": {
+        "reason": "C25, C28, boundaries, seed:2011113:0, seed:2011113:1, seed:2011113:2, seed:2011113:3",
+        "status": "model_failure",
+        "failed_tests": [
+          "C25",
+          "C28",
+          "boundaries",
+          "seed:2011113:0",
+          "seed:2011113:1",
+          "seed:2011113:2",
+          "seed:2011113:3"
+        ],
+        "clause_results": {
+          "C01": true,
+          "C02": true,
+          "C03": true,
+          "C04": true,
+          "C05": true,
+          "C06": true,
+          "C07": true,
+          "C08": true,
+          "C09": true,
+          "C10": true,
+          "C11": true,
+          "C12": true,
+          "C13": true,
+          "C14": true,
+          "C15": true,
+          "C16": true,
+          "C17": true,
+          "C18": true,
+          "C19": true,
+          "C20": true,
+          "C21": true,
+          "C22": true,
+          "C23": true,
+          "C24": true,
+          "C25": false,
+          "C26": true,
+          "C27": true,
+          "C28": false,
+          "C29": true,
+          "C30": true
+        },
+        "passed_clauses": 28,
+        "expected_sha256": "65528a17e3b75ceebbd7ec3be1c8e8089b2386b021a578cec6f49e587a7a5f08",
+        "submission_exists": true
+      },
+      "submission_sha256": "79ca744bb90265764f88bbf55362989b730d01330665a06c2efd5d3faa116e16"
+    },
+    {
+      "trial": "trial-0051",
+      "cell": {
+        "cell_id": "controls-full-20261207T1328:claude-sonnet-5-5:C4:2",
+        "attempt_id": "controls-full-20261207T1328:claude-sonnet-5-5:C4:2:1",
+        "round": "controls-full-20261207T1328",
+        "model": "claude-sonnet-5-5",
+        "family": "C",
+        "level": 4,
+        "replicate": 2,
+        "setup_hash": "default-untuned",
+        "route": "claude-subscription",
+        "control": true,
+        "seed": 2012104,
+        "retry": 0
+      },
+      "old": {
+        "reason": "missing_or_unsafe_submission",
+        "status": "model_failure"
+      },
+      "new": {
+        "reason": "boundaries",
+        "status": "model_failure",
+        "failed_tests": [
+          "boundaries"
+        ],
+        "clause_results": {
+          "C01": true,
+          "C02": true,
+          "C03": true,
+          "C04": true,
+          "C05": true,
+          "C06": true,
+          "C07": true,
+          "C08": true,
+          "C09": true,
+          "C10": true,
+          "C11": true,
+          "C12": true
+        },
+        "passed_clauses": 12,
+        "expected_sha256": "6bc2017fd58097dba9c00886cd7bc44d55d9fecab1b33e3f84fcf02ceb9c77d6",
+        "submission_exists": true
+      },
+      "submission_sha256": "4548f39eb7ccb4cd7edf283c928ce8296fc7c4726ea2dc943268bc57127ada74"
+    },
+    {
+      "trial": "trial-0053",
+      "cell": {
+        "cell_id": "controls-full-20261207T1328:claude-sonnet-5-5:C6:2",
+        "attempt_id": "controls-full-20261207T1328:claude-sonnet-5-5:C6:2:1",
+        "round": "controls-full-20261207T1328",
+        "model": "claude-sonnet-5-5",
+        "family": "C",
+        "level": 6,
+        "replicate": 2,
+        "setup_hash": "default-untuned",
+        "route": "claude-subscription",
+        "control": true,
+        "seed": 2012106,
+        "retry": 0
+      },
+      "old": {
+        "reason": "missing_or_unsafe_submission",
+        "status": "model_failure"
+      },
+      "new": {
+        "reason": "C16, boundaries",
+        "status": "model_failure",
+        "failed_tests": [
+          "C16",
+          "boundaries"
+        ],
+        "clause_results": {
+          "C01": true,
+          "C02": true,
+          "C03": true,
+          "C04": true,
+          "C05": true,
+          "C06": true,
+          "C07": true,
+          "C08": true,
+          "C09": true,
+          "C10": true,
+          "C11": true,
+          "C12": true,
+          "C13": true,
+          "C14": true,
+          "C15": true,
+          "C16": false
+        },
+        "passed_clauses": 15,
+        "expected_sha256": "21a67c626d2968385d152a3c6bf1ec805671dbc0d2c74895999e1ee82d9e6c24",
+        "submission_exists": true
+      },
+      "submission_sha256": "d8f555993083a6e275d7e6a0d700768f7a392febacedb414cfd1f262167b612d"
+    },
+    {
+      "trial": "trial-0054",
+      "cell": {
+        "cell_id": "controls-full-20261207T1328:claude-sonnet-5-5:C7:2",
+        "attempt_id": "controls-full-20261207T1328:claude-sonnet-5-5:C7:2:1",
+        "round": "controls-full-20261207T1328",
+        "model": "claude-sonnet-5-5",
+        "family": "C",
+        "level": 7,
+        "replicate": 2,
+        "setup_hash": "default-untuned",
+        "route": "claude-subscription",
+        "control": true,
+        "seed": 2012107,
+        "retry": 0
+      },
+      "old": {
+        "reason": "missing_or_unsafe_submission",
+        "status": "model_failure"
+      },
+      "new": {
+        "reason": "C16, boundaries",
+        "status": "model_failure",
+        "failed_tests": [
+          "C16",
+          "boundaries"
+        ],
+        "clause_results": {
+          "C01": true,
+          "C02": true,
+          "C03": true,
+          "C04": true,
+          "C05": true,
+          "C06": true,
+          "C07": true,
+          "C08": true,
+          "C09": true,
+          "C10": true,
+          "C11": true,
+          "C12": true,
+          "C13": true,
+          "C14": true,
+          "C15": true,
+          "C16": false,
+          "C17": true,
+          "C18": true
+        },
+        "passed_clauses": 17,
+        "expected_sha256": "f5ab4ca3ddf3158fa9f48ab9babdc4c77666116a8e1804ab41920524f9b92a67",
+        "submission_exists": true
+      },
+      "submission_sha256": "b485207eb0e3ae355f5784f5e9b77e807a6546312c5e1695c717ef10736f7b46"
+    },
+    {
+      "trial": "trial-0055",
+      "cell": {
+        "cell_id": "controls-full-20261207T1328:claude-sonnet-5-5:C8:2",
+        "attempt_id": "controls-full-20261207T1328:claude-sonnet-5-5:C8:2:1",
+        "round": "controls-full-20261207T1328",
+        "model": "claude-sonnet-5-5",
+        "family": "C",
+        "level": 8,
+        "replicate": 2,
+        "setup_hash": "default-untuned",
+        "route": "claude-subscription",
+        "control": true,
+        "seed": 2012108,
+        "retry": 0
+      },
+      "old": {
+        "reason": "missing_or_unsafe_submission",
+        "status": "model_failure"
+      },
+      "new": {
+        "reason": "C16, boundaries",
+        "status": "model_failure",
+        "failed_tests": [
+          "C16",
+          "boundaries"
+        ],
+        "clause_results": {
+          "C01": true,
+          "C02": true,
+          "C03": true,
+          "C04": true,
+          "C05": true,
+          "C06": true,
+          "C07": true,
+          "C08": true,
+          "C09": true,
+          "C10": true,
+          "C11": true,
+          "C12": true,
+          "C13": true,
+          "C14": true,
+          "C15": true,
+          "C16": false,
+          "C17": true,
+          "C18": true,
+          "C19": true,
+          "C20": true
+        },
+        "passed_clauses": 19,
+        "expected_sha256": "c9a29deef63345f61c3f2a5d010b61cbde5af634e54a5d0b9e791e5c01e914f8",
+        "submission_exists": true
+      },
+      "submission_sha256": "cb19cdc96ae6b012d0868f553de3966d9d3ed23b4a8b52a6ebe5a46d51a256c0"
+    },
+    {
+      "trial": "trial-0056",
+      "cell": {
+        "cell_id": "controls-full-20261207T1328:claude-sonnet-5-5:C9:2",
+        "attempt_id": "controls-full-20261207T1328:claude-sonnet-5-5:C9:2:1",
+        "round": "controls-full-20261207T1328",
+        "model": "claude-sonnet-5-5",
+        "family": "C",
+        "level": 9,
+        "replicate": 2,
+        "setup_hash": "default-untuned",
+        "route": "claude-subscription",
+        "control": true,
+        "seed": 2012109,
+        "retry": 0
+      },
+      "old": {
+        "reason": "missing_or_unsafe_submission",
+        "status": "model_failure"
+      },
+      "new": {
+        "reason": "C16, boundaries",
+        "status": "model_failure",
+        "failed_tests": [
+          "C16",
+          "boundaries"
+        ],
+        "clause_results": {
+          "C01": true,
+          "C02": true,
+          "C03": true,
+          "C04": true,
+          "C05": true,
+          "C06": true,
+          "C07": true,
+          "C08": true,
+          "C09": true,
+          "C10": true,
+          "C11": true,
+          "C12": true,
+          "C13": true,
+          "C14": true,
+          "C15": true,
+          "C16": false,
+          "C17": true,
+          "C18": true,
+          "C19": true,
+          "C20": true,
+          "C21": true,
+          "C22": true
+        },
+        "passed_clauses": 21,
+        "expected_sha256": "91e7ed62d5519c206512c164305e52c079e54a7c85555798aba05b16b210173e",
+        "submission_exists": true
+      },
+      "submission_sha256": "0e574f442fbc28f46f1b61e71c9de8be9bbd68494a26e0e34668120a2deeb4b0"
+    },
+    {
+      "trial": "trial-0057",
+      "cell": {
+        "cell_id": "controls-full-20261207T1328:claude-sonnet-5-5:C10:2",
+        "attempt_id": "controls-full-20261207T1328:claude-sonnet-5-5:C10:2:1",
+        "round": "controls-full-20261207T1328",
+        "model": "claude-sonnet-5-5",
+        "family": "C",
+        "level": 10,
+        "replicate": 2,
+        "setup_hash": "default-untuned",
+        "route": "claude-subscription",
+        "control": true,
+        "seed": 2012110,
+        "retry": 0
+      },
+      "old": {
+        "reason": "missing_or_unsafe_submission",
+        "status": "model_failure"
+      },
+      "new": {
+        "reason": "C16, boundaries",
+        "status": "model_failure",
+        "failed_tests": [
+          "C16",
+          "boundaries"
+        ],
+        "clause_results": {
+          "C01": true,
+          "C02": true,
+          "C03": true,
+          "C04": true,
+          "C05": true,
+          "C06": true,
+          "C07": true,
+          "C08": true,
+          "C09": true,
+          "C10": true,
+          "C11": true,
+          "C12": true,
+          "C13": true,
+          "C14": true,
+          "C15": true,
+          "C16": false,
+          "C17": true,
+          "C18": true,
+          "C19": true,
+          "C20": true,
+          "C21": true,
+          "C22": true,
+          "C23": true,
+          "C24": true
+        },
+        "passed_clauses": 23,
+        "expected_sha256": "37e9957a23052147a4a3a2bce8adf3f2e4d9eac634e88d8714093b7f04595d25",
+        "submission_exists": true
+      },
+      "submission_sha256": "b0024952f8aec84036106364c509ed7dcc373e40bdee527cdaf7213f86fbfa93"
+    },
+    {
+      "trial": "trial-0063",
+      "cell": {
+        "cell_id": "controls-full-20261207T1328:claude-sonnet-5-5:C16:2",
+        "attempt_id": "controls-full-20261207T1328:claude-sonnet-5-5:C16:2:1",
+        "round": "controls-full-20261207T1328",
+        "model": "claude-sonnet-5-5",
+        "family": "C",
+        "level": 16,
+        "replicate": 2,
+        "setup_hash": "default-untuned",
+        "route": "claude-subscription",
+        "control": true,
+        "seed": 2012116,
+        "retry": 0
+      },
+      "old": {
+        "reason": "missing_or_unsafe_submission",
+        "status": "model_failure"
+      },
+      "new": {
+        "reason": "C25, C28, C33, boundaries, seed:2012116:0, seed:2012116:1, seed:2012116:2, seed:2012116:3",
+        "status": "model_failure",
+        "failed_tests": [
+          "C25",
+          "C28",
+          "C33",
+          "boundaries",
+          "seed:2012116:0",
+          "seed:2012116:1",
+          "seed:2012116:2",
+          "seed:2012116:3"
+        ],
+        "clause_results": {
+          "C01": true,
+          "C02": true,
+          "C03": true,
+          "C04": true,
+          "C05": true,
+          "C06": true,
+          "C07": true,
+          "C08": true,
+          "C09": true,
+          "C10": true,
+          "C11": true,
+          "C12": true,
+          "C13": true,
+          "C14": true,
+          "C15": true,
+          "C16": true,
+          "C17": true,
+          "C18": true,
+          "C19": true,
+          "C20": true,
+          "C21": true,
+          "C22": true,
+          "C23": true,
+          "C24": true,
+          "C25": false,
+          "C26": true,
+          "C27": true,
+          "C28": false,
+          "C29": true,
+          "C30": true,
+          "C31": true,
+          "C32": true,
+          "C33": false,
+          "C34": true,
+          "C35": true,
+          "C36": true
+        },
+        "passed_clauses": 33,
+        "expected_sha256": "beb94b90faf8142d75429c8e510557441a5fcef964f02d60d48f4087a314e050",
+        "submission_exists": true
+      },
+      "submission_sha256": "5133c0c5f34f0de6bb8c579efb1ee0565423a6f43a8cb1882b504a53e8bf8ddb"
+    },
+    {
+      "trial": "trial-0084",
+      "cell": {
+        "cell_id": "controls-full-20261207T1328:claude-sonnet-5-5:C5:3",
+        "attempt_id": "controls-full-20261207T1328:claude-sonnet-5-5:C5:3:1",
+        "round": "controls-full-20261207T1328",
+        "model": "claude-sonnet-5-5",
+        "family": "C",
+        "level": 5,
+        "replicate": 3,
+        "setup_hash": "default-untuned",
+        "route": "claude-subscription",
+        "control": true,
+        "seed": 2013105,
+        "retry": 0
+      },
+      "old": {
+        "reason": "missing_or_unsafe_submission",
+        "status": "model_failure"
+      },
+      "new": {
+        "reason": "boundaries",
+        "status": "model_failure",
+        "failed_tests": [
+          "boundaries"
+        ],
+        "clause_results": {
+          "C01": true,
+          "C02": true,
+          "C03": true,
+          "C04": true,
+          "C05": true,
+          "C06": true,
+          "C07": true,
+          "C08": true,
+          "C09": true,
+          "C10": true,
+          "C11": true,
+          "C12": true,
+          "C13": true,
+          "C14": true
+        },
+        "passed_clauses": 14,
+        "expected_sha256": "215fbf6b711ef41febfb04579edee8e6e43863f01267eadbaf3371f2170af532",
+        "submission_exists": true
+      },
+      "submission_sha256": "f943ab7d827886cc7cf83c1c0cec60ef1629df20fd4853ec710e144b5a70ff1f"
+    },
+    {
+      "trial": "trial-0085",
+      "cell": {
+        "cell_id": "controls-full-20261207T1328:claude-sonnet-5-5:C6:3",
+        "attempt_id": "controls-full-20261207T1328:claude-sonnet-5-5:C6:3:1",
+        "round": "controls-full-20261207T1328",
+        "model": "claude-sonnet-5-5",
+        "family": "C",
+        "level": 6,
+        "replicate": 3,
+        "setup_hash": "default-untuned",
+        "route": "claude-subscription",
+        "control": true,
+        "seed": 2013106,
+        "retry": 0
+      },
+      "old": {
+        "reason": "missing_or_unsafe_submission",
+        "status": "model_failure"
+      },
+      "new": {
+        "reason": "C16, boundaries",
+        "status": "model_failure",
+        "failed_tests": [
+          "C16",
+          "boundaries"
+        ],
+        "clause_results": {
+          "C01": true,
+          "C02": true,
+          "C03": true,
+          "C04": true,
+          "C05": true,
+          "C06": true,
+          "C07": true,
+          "C08": true,
+          "C09": true,
+          "C10": true,
+          "C11": true,
+          "C12": true,
+          "C13": true,
+          "C14": true,
+          "C15": true,
+          "C16": false
+        },
+        "passed_clauses": 15,
+        "expected_sha256": "c78a439837741c4ac653c6913b3e96bb658c25520b663e6d5c40a18bac7c554b",
+        "submission_exists": true
+      },
+      "submission_sha256": "dc38a00fa7878a7c8120bc8c83c050c950ac8eb9607f9d2a573c46f878bdcba2"
+    },
+    {
+      "trial": "trial-0086",
+      "cell": {
+        "cell_id": "controls-full-20261207T1328:claude-sonnet-5-5:C7:3",
+        "attempt_id": "controls-full-20261207T1328:claude-sonnet-5-5:C7:3:1",
+        "round": "controls-full-20261207T1328",
+        "model": "claude-sonnet-5-5",
+        "family": "C",
+        "level": 7,
+        "replicate": 3,
+        "setup_hash": "default-untuned",
+        "route": "claude-subscription",
+        "control": true,
+        "seed": 2013107,
+        "retry": 0
+      },
+      "old": {
+        "reason": "missing_or_unsafe_submission",
+        "status": "model_failure"
+      },
+      "new": {
+        "reason": "C16, boundaries",
+        "status": "model_failure",
+        "failed_tests": [
+          "C16",
+          "boundaries"
+        ],
+        "clause_results": {
+          "C01": true,
+          "C02": true,
+          "C03": true,
+          "C04": true,
+          "C05": true,
+          "C06": true,
+          "C07": true,
+          "C08": true,
+          "C09": true,
+          "C10": true,
+          "C11": true,
+          "C12": true,
+          "C13": true,
+          "C14": true,
+          "C15": true,
+          "C16": false,
+          "C17": true,
+          "C18": true
+        },
+        "passed_clauses": 17,
+        "expected_sha256": "1b889237b61394a5543add0251950ae653ff08e751f0fa162b80a1c43a96cd85",
+        "submission_exists": true
+      },
+      "submission_sha256": "eb57899d3fa396168ebf74a1f8c42b23e9a47be085ea3150a865e6acd55e7126"
+    },
+    {
+      "trial": "trial-0088",
+      "cell": {
+        "cell_id": "controls-full-20261207T1328:claude-sonnet-5-5:C9:3",
+        "attempt_id": "controls-full-20261207T1328:claude-sonnet-5-5:C9:3:1",
+        "round": "controls-full-20261207T1328",
+        "model": "claude-sonnet-5-5",
+        "family": "C",
+        "level": 9,
+        "replicate": 3,
+        "setup_hash": "default-untuned",
+        "route": "claude-subscription",
+        "control": true,
+        "seed": 2013109,
+        "retry": 0
+      },
+      "old": {
+        "reason": "missing_or_unsafe_submission",
+        "status": "model_failure"
+      },
+      "new": {
+        "reason": "C16, boundaries",
+        "status": "model_failure",
+        "failed_tests": [
+          "C16",
+          "boundaries"
+        ],
+        "clause_results": {
+          "C01": true,
+          "C02": true,
+          "C03": true,
+          "C04": true,
+          "C05": true,
+          "C06": true,
+          "C07": true,
+          "C08": true,
+          "C09": true,
+          "C10": true,
+          "C11": true,
+          "C12": true,
+          "C13": true,
+          "C14": true,
+          "C15": true,
+          "C16": false,
+          "C17": true,
+          "C18": true,
+          "C19": true,
+          "C20": true,
+          "C21": true,
+          "C22": true
+        },
+        "passed_clauses": 21,
+        "expected_sha256": "d4a41579c91d9a67d618088ddbc780dfa9375684ca5925158540ae90ab3f8e34",
+        "submission_exists": true
+      },
+      "submission_sha256": "cec555f7f58456f02ca326351720d881f614a44cb1101597d037235836acc85d"
+    },
+    {
+      "trial": "trial-0089",
+      "cell": {
+        "cell_id": "controls-full-20261207T1328:claude-sonnet-5-5:C10:3",
+        "attempt_id": "controls-full-20261207T1328:claude-sonnet-5-5:C10:3:1",
+        "round": "controls-full-20261207T1328",
+        "model": "claude-sonnet-5-5",
+        "family": "C",
+        "level": 10,
+        "replicate": 3,
+        "setup_hash": "default-untuned",
+        "route": "claude-subscription",
+        "control": true,
+        "seed": 2013110,
+        "retry": 0
+      },
+      "old": {
+        "reason": "missing_or_unsafe_submission",
+        "status": "model_failure"
+      },
+      "new": {
+        "reason": "C16, boundaries",
+        "status": "model_failure",
+        "failed_tests": [
+          "C16",
+          "boundaries"
+        ],
+        "clause_results": {
+          "C01": true,
+          "C02": true,
+          "C03": true,
+          "C04": true,
+          "C05": true,
+          "C06": true,
+          "C07": true,
+          "C08": true,
+          "C09": true,
+          "C10": true,
+          "C11": true,
+          "C12": true,
+          "C13": true,
+          "C14": true,
+          "C15": true,
+          "C16": false,
+          "C17": true,
+          "C18": true,
+          "C19": true,
+          "C20": true,
+          "C21": true,
+          "C22": true,
+          "C23": true,
+          "C24": true
+        },
+        "passed_clauses": 23,
+        "expected_sha256": "75c07ca30b6f95f07289f8b1b2f3c8d8ef99bcdc441ebf22f0ac1257d1c971b4",
+        "submission_exists": true
+      },
+      "submission_sha256": "af52eadd32b8cb07cc179570a0b74b9698e1201156a999d7e8f26d58472d6a25"
+    },
+    {
+      "trial": "trial-0090",
+      "cell": {
+        "cell_id": "controls-full-20261207T1328:claude-sonnet-5-5:C11:3",
+        "attempt_id": "controls-full-20261207T1328:claude-sonnet-5-5:C11:3:1",
+        "round": "controls-full-20261207T1328",
+        "model": "claude-sonnet-5-5",
+        "family": "C",
+        "level": 11,
+        "replicate": 3,
+        "setup_hash": "default-untuned",
+        "route": "claude-subscription",
+        "control": true,
+        "seed": 2013111,
+        "retry": 0
+      },
+      "old": {
+        "reason": "missing_or_unsafe_submission",
+        "status": "model_failure"
+      },
+      "new": {
+        "reason": "C25, boundaries, seed:2013111:0, seed:2013111:1, seed:2013111:2, seed:2013111:3",
+        "status": "model_failure",
+        "failed_tests": [
+          "C25",
+          "boundaries",
+          "seed:2013111:0",
+          "seed:2013111:1",
+          "seed:2013111:2",
+          "seed:2013111:3"
+        ],
+        "clause_results": {
+          "C01": true,
+          "C02": true,
+          "C03": true,
+          "C04": true,
+          "C05": true,
+          "C06": true,
+          "C07": true,
+          "C08": true,
+          "C09": true,
+          "C10": true,
+          "C11": true,
+          "C12": true,
+          "C13": true,
+          "C14": true,
+          "C15": true,
+          "C16": true,
+          "C17": true,
+          "C18": true,
+          "C19": true,
+          "C20": true,
+          "C21": true,
+          "C22": true,
+          "C23": true,
+          "C24": true,
+          "C25": false,
+          "C26": true
+        },
+        "passed_clauses": 25,
+        "expected_sha256": "42bfff3a96884a2d017adb541a5c812baff428411bc9d01952f60486705e34e5",
+        "submission_exists": true
+      },
+      "submission_sha256": "65597488ccf0da59888ac4f4c0d2355c958d04613177c72d5f39f29bc5077566"
+    }
+  ],
+  "failures": [
+    {
+      "trial": "trial-0021",
+      "cell_id": "controls-full-20261207T1328:claude-sonnet-5-5:C6:1",
+      "status": "model_failure",
+      "reason": "C16, boundaries",
+      "failed_tests": [
+        "C16",
+        "boundaries"
+      ]
+    },
+    {
+      "trial": "trial-0022",
+      "cell_id": "controls-full-20261207T1328:claude-sonnet-5-5:C7:1",
+      "status": "model_failure",
+      "reason": "C16, boundaries",
+      "failed_tests": [
+        "C16",
+        "boundaries"
+      ]
+    },
+    {
+      "trial": "trial-0023",
+      "cell_id": "controls-full-20261207T1328:claude-sonnet-5-5:C8:1",
+      "status": "model_failure",
+      "reason": "C16, boundaries",
+      "failed_tests": [
+        "C16",
+        "boundaries"
+      ]
+    },
+    {
+      "trial": "trial-0024",
+      "cell_id": "controls-full-20261207T1328:claude-sonnet-5-5:C9:1",
+      "status": "model_failure",
+      "reason": "C16, boundaries",
+      "failed_tests": [
+        "C16",
+        "boundaries"
+      ]
+    },
+    {
+      "trial": "trial-0025",
+      "cell_id": "controls-full-20261207T1328:claude-sonnet-5-5:C10:1",
+      "status": "model_failure",
+      "reason": "C16, boundaries",
+      "failed_tests": [
+        "C16",
+        "boundaries"
+      ]
+    },
+    {
+      "trial": "trial-0027",
+      "cell_id": "controls-full-20261207T1328:claude-sonnet-5-5:C12:1",
+      "status": "model_failure",
+      "reason": "C25, C28, boundaries, seed:2011112:0, seed:2011112:1, seed:2011112:2, seed:2011112:3",
+      "failed_tests": [
+        "C25",
+        "C28",
+        "boundaries",
+        "seed:2011112:0",
+        "seed:2011112:1",
+        "seed:2011112:2",
+        "seed:2011112:3"
+      ]
+    },
+    {
+      "trial": "trial-0028",
+      "cell_id": "controls-full-20261207T1328:claude-sonnet-5-5:C13:1",
+      "status": "model_failure",
+      "reason": "C25, C28, boundaries, seed:2011113:0, seed:2011113:1, seed:2011113:2, seed:2011113:3",
+      "failed_tests": [
+        "C25",
+        "C28",
+        "boundaries",
+        "seed:2011113:0",
+        "seed:2011113:1",
+        "seed:2011113:2",
+        "seed:2011113:3"
+      ]
+    },
+    {
+      "trial": "trial-0051",
+      "cell_id": "controls-full-20261207T1328:claude-sonnet-5-5:C4:2",
+      "status": "model_failure",
+      "reason": "boundaries",
+      "failed_tests": [
+        "boundaries"
+      ]
+    },
+    {
+      "trial": "trial-0053",
+      "cell_id": "controls-full-20261207T1328:claude-sonnet-5-5:C6:2",
+      "status": "model_failure",
+      "reason": "C16, boundaries",
+      "failed_tests": [
+        "C16",
+        "boundaries"
+      ]
+    },
+    {
+      "trial": "trial-0054",
+      "cell_id": "controls-full-20261207T1328:claude-sonnet-5-5:C7:2",
+      "status": "model_failure",
+      "reason": "C16, boundaries",
+      "failed_tests": [
+        "C16",
+        "boundaries"
+      ]
+    },
+    {
+      "trial": "trial-0055",
+      "cell_id": "controls-full-20261207T1328:claude-sonnet-5-5:C8:2",
+      "status": "model_failure",
+      "reason": "C16, boundaries",
+      "failed_tests": [
+        "C16",
+        "boundaries"
+      ]
+    },
+    {
+      "trial": "trial-0056",
+      "cell_id": "controls-full-20261207T1328:claude-sonnet-5-5:C9:2",
+      "status": "model_failure",
+      "reason": "C16, boundaries",
+      "failed_tests": [
+        "C16",
+        "boundaries"
+      ]
+    },
+    {
+      "trial": "trial-0057",
+      "cell_id": "controls-full-20261207T1328:claude-sonnet-5-5:C10:2",
+      "status": "model_failure",
+      "reason": "C16, boundaries",
+      "failed_tests": [
+        "C16",
+        "boundaries"
+      ]
+    },
+    {
+      "trial": "trial-0063",
+      "cell_id": "controls-full-20261207T1328:claude-sonnet-5-5:C16:2",
+      "status": "model_failure",
+      "reason": "C25, C28, C33, boundaries, seed:2012116:0, seed:2012116:1, seed:2012116:2, seed:2012116:3",
+      "failed_tests": [
+        "C25",
+        "C28",
+        "C33",
+        "boundaries",
+        "seed:2012116:0",
+        "seed:2012116:1",
+        "seed:2012116:2",
+        "seed:2012116:3"
+      ]
+    },
+    {
+      "trial": "trial-0084",
+      "cell_id": "controls-full-20261207T1328:claude-sonnet-5-5:C5:3",
+      "status": "model_failure",
+      "reason": "boundaries",
+      "failed_tests": [
+        "boundaries"
+      ]
+    },
+    {
+      "trial": "trial-0085",
+      "cell_id": "controls-full-20261207T1328:claude-sonnet-5-5:C6:3",
+      "status": "model_failure",
+      "reason": "C16, boundaries",
+      "failed_tests": [
+        "C16",
+        "boundaries"
+      ]
+    },
+    {
+      "trial": "trial-0086",
+      "cell_id": "controls-full-20261207T1328:claude-sonnet-5-5:C7:3",
+      "status": "model_failure",
+      "reason": "C16, boundaries",
+      "failed_tests": [
+        "C16",
+        "boundaries"
+      ]
+    },
+    {
+      "trial": "trial-0088",
+      "cell_id": "controls-full-20261207T1328:claude-sonnet-5-5:C9:3",
+      "status": "model_failure",
+      "reason": "C16, boundaries",
+      "failed_tests": [
+        "C16",
+        "boundaries"
+      ]
+    },
+    {
+      "trial": "trial-0089",
+      "cell_id": "controls-full-20261207T1328:claude-sonnet-5-5:C10:3",
+      "status": "model_failure",
+      "reason": "C16, boundaries",
+      "failed_tests": [
+        "C16",
+        "boundaries"
+      ]
+    },
+    {
+      "trial": "trial-0090",
+      "cell_id": "controls-full-20261207T1328:claude-sonnet-5-5:C11:3",
+      "status": "model_failure",
+      "reason": "C25, boundaries, seed:2013111:0, seed:2013111:1, seed:2013111:2, seed:2013111:3",
+      "failed_tests": [
+        "C25",
+        "boundaries",
+        "seed:2013111:0",
+        "seed:2013111:1",
+        "seed:2013111:2",
+        "seed:2013111:3"
+      ]
+    },
+    {
+      "trial": "trial-0115",
+      "cell_id": "controls-full-20261207T1328:gpt-6.1-terra:C4:1",
+      "status": "model_failure",
+      "reason": "boundaries",
+      "failed_tests": [
+        "boundaries"
+      ]
+    },
+    {
+      "trial": "trial-0117",
+      "cell_id": "controls-full-20261207T1328:gpt-6.1-terra:C6:1",
+      "status": "model_failure",
+      "reason": "C16, boundaries",
+      "failed_tests": [
+        "C16",
+        "boundaries"
+      ]
+    },
+    {
+      "trial": "trial-0118",
+      "cell_id": "controls-full-20261207T1328:gpt-6.1-terra:C7:1",
+      "status": "model_failure",
+      "reason": "C16, boundaries",
+      "failed_tests": [
+        "C16",
+        "boundaries"
+      ]
+    },
+    {
+      "trial": "trial-0119",
+      "cell_id": "controls-full-20261207T1328:gpt-6.1-terra:C8:1",
+      "status": "model_failure",
+      "reason": "C16, boundaries",
+      "failed_tests": [
+        "C16",
+        "boundaries"
+      ]
+    },
+    {
+      "trial": "trial-0120",
+      "cell_id": "controls-full-20261207T1328:gpt-6.1-terra:C9:1",
+      "status": "model_failure",
+      "reason": "C16, boundaries",
+      "failed_tests": [
+        "C16",
+        "boundaries"
+      ]
+    },
+    {
+      "trial": "trial-0121",
+      "cell_id": "controls-full-20261207T1328:gpt-6.1-terra:C10:1",
+      "status": "model_failure",
+      "reason": "C16, boundaries",
+      "failed_tests": [
+        "C16",
+        "boundaries"
+      ]
+    },
+    {
+      "trial": "trial-0147",
+      "cell_id": "controls-full-20261207T1328:gpt-6.1-terra:C4:2",
+      "status": "model_failure",
+      "reason": "boundaries",
+      "failed_tests": [
+        "boundaries"
+      ]
+    },
+    {
+      "trial": "trial-0148",
+      "cell_id": "controls-full-20261207T1328:gpt-6.1-terra:C5:2",
+      "status": "model_failure",
+      "reason": "boundaries",
+      "failed_tests": [
+        "boundaries"
+      ]
+    },
+    {
+      "trial": "trial-0149",
+      "cell_id": "controls-full-20261207T1328:gpt-6.1-terra:C6:2",
+      "status": "model_failure",
+      "reason": "C16, boundaries",
+      "failed_tests": [
+        "C16",
+        "boundaries"
+      ]
+    },
+    {
+      "trial": "trial-0150",
+      "cell_id": "controls-full-20261207T1328:gpt-6.1-terra:C7:2",
+      "status": "model_failure",
+      "reason": "C16, boundaries",
+      "failed_tests": [
+        "C16",
+        "boundaries"
+      ]
+    },
+    {
+      "trial": "trial-0151",
+      "cell_id": "controls-full-20261207T1328:gpt-6.1-terra:C8:2",
+      "status": "model_failure",
+      "reason": "C16, boundaries",
+      "failed_tests": [
+        "C16",
+        "boundaries"
+      ]
+    },
+    {
+      "trial": "trial-0152",
+      "cell_id": "controls-full-20261207T1328:gpt-6.1-terra:C9:2",
+      "status": "model_failure",
+      "reason": "C16, boundaries",
+      "failed_tests": [
+        "C16",
+        "boundaries"
+      ]
+    },
+    {
+      "trial": "trial-0153",
+      "cell_id": "controls-full-20261207T1328:gpt-6.1-terra:C10:2",
+      "status": "model_failure",
+      "reason": "C16, boundaries",
+      "failed_tests": [
+        "C16",
+        "boundaries"
+      ]
+    },
+    {
+      "trial": "trial-0179",
+      "cell_id": "controls-full-20261207T1328:gpt-6.1-terra:C4:3",
+      "status": "model_failure",
+      "reason": "boundaries",
+      "failed_tests": [
+        "boundaries"
+      ]
+    },
+    {
+      "trial": "trial-0180",
+      "cell_id": "controls-full-20261207T1328:gpt-6.1-terra:C5:3",
+      "status": "model_failure",
+      "reason": "boundaries",
+      "failed_tests": [
+        "boundaries"
+      ]
+    },
+    {
+      "trial": "trial-0181",
+      "cell_id": "controls-full-20261207T1328:gpt-6.1-terra:C6:3",
+      "status": "model_failure",
+      "reason": "C16, boundaries",
+      "failed_tests": [
+        "C16",
+        "boundaries"
+      ]
+    },
+    {
+      "trial": "trial-0182",
+      "cell_id": "controls-full-20261207T1328:gpt-6.1-terra:C7:3",
+      "status": "model_failure",
+      "reason": "C16, boundaries",
+      "failed_tests": [
+        "C16",
+        "boundaries"
+      ]
+    },
+    {
+      "trial": "trial-0183",
+      "cell_id": "controls-full-20261207T1328:gpt-6.1-terra:C8:3",
+      "status": "model_failure",
+      "reason": "C16, boundaries",
+      "failed_tests": [
+        "C16",
+        "boundaries"
+      ]
+    },
+    {
+      "trial": "trial-0184",
+      "cell_id": "controls-full-20261207T1328:gpt-6.1-terra:C9:3",
+      "status": "model_failure",
+      "reason": "C16, boundaries",
+      "failed_tests": [
+        "C16",
+        "boundaries"
+      ]
+    },
+    {
+      "trial": "trial-0185",
+      "cell_id": "controls-full-20261207T1328:gpt-6.1-terra:C10:3",
+      "status": "model_failure",
+      "reason": "C16, boundaries",
+      "failed_tests": [
+        "C16",
+        "boundaries"
+      ]
+    }
+  ],
+  "outcomes": {
+    "pass": 152,
+    "model_failure": 40,
+    "test_fault": 0
+  }
+}

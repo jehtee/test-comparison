@@ -313,6 +313,33 @@ def prepare_run(root, controls=CONTROLS, scored_source=None):
     return cells
 
 
+def collect_submission(trial, config):
+    """Parent-owned collection after worker exit, independent of broker teardown."""
+    import tempfile
+    from comparison.isolation import TestFault, Workspace
+    paths = list((trial / 'workspaces').glob('workspace-*'))
+    if not paths:
+        return
+    if len(paths) != 1:
+        raise TestFault('ambiguous control workspace')
+    # Rebuild the protected-input baseline from the trusted start, never from
+    # the actor's files. Reuse Workspace's no-follow and inode validation.
+    with tempfile.TemporaryDirectory(dir=os.environ['TMPDIR']) as temp:
+        workspace = Workspace(Path(temp), config['start'],
+                              ['ledger.py'] if config['family'] == 'C' else ['plan.json'])
+        workspace.path = paths[0]
+        collected = workspace.collect(trial / 'parent-collected')
+    if (trial / 'collected').exists():
+        (trial / 'collected').rename(trial / 'broker-collected')
+    collected.rename(trial / 'collected')
+
+
+def failure_reason(graded):
+    if graded['status'] != 'pass' and not graded.get('reason'):
+        graded['reason'] = ', '.join(graded.get('failed_tests', [])) or 'grading failed without check evidence'
+    return graded
+
+
 def execute(root):
     from comparison.gates import Progress
     from comparison.page import main as render
@@ -325,6 +352,9 @@ def execute(root):
         classification = trial / 'classification.json'
         if classification.exists():
             graded = json.loads(classification.read_text())
+            if graded['status'] != 'pass' and not graded.get('reason'):
+                failure_reason(graded)
+                dump(classification, graded)
             if runner.state()['attempts'][attempt]['state'] not in ('provisional', 'final'):
                 runner.outcome(attempt, graded['status'], reason=graded.get('reason'), evidence=str(trial), grading=graded)
             outcomes.append(dict(cell, **graded))
@@ -346,6 +376,7 @@ def execute(root):
                          Watchdog(GENERATION_CEILING), progress,
                          lambda route: subscription_health(config), poll=1)
             dump(trial / 'monitor-result.json', monitored)
+            collect_submission(trial, config)
             if runner.state()['attempts'][attempt]['state'] == 'running':
                 runner.transition(attempt, 'grading')
             graded = grade(trial, cell) if monitored['outcome'] == 'pass' else dict(
@@ -363,6 +394,7 @@ def execute(root):
         except Exception as exc:
             graded = dict(status='test_fault', reason=f'{type(exc).__name__}: {exc}')
         graded['wall_seconds'] = time.monotonic() - started
+        failure_reason(graded)
         dump(trial / 'classification.json', graded)
         if runner.state()['attempts'][attempt]['state'] != 'provisional':
             runner.outcome(attempt, graded['status'], reason=graded.get('reason'), evidence=str(trial), grading=graded)

@@ -69,6 +69,43 @@ class ControlTests(unittest.TestCase):
             state = Runner(Journal(root / 'journal.jsonl')).state()
             self.assertTrue(all(state['attempts'][c['attempt_id']]['outcome'] == 'pass' for c in cells))
 
+    def test_parent_grades_submission_when_broker_dies_before_eof(self):
+        from comparison.pilot import grade
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / 'controls'
+            cells = controls.prepare_run(root, controls=('claude-sonnet-5-5',))
+            cell = cells[1]
+            trial = root / 'trial-0001'
+            config_path = trial / 'config.json'
+            config = json.loads(config_path.read_text())
+            reference = (trial / 'bundle/reference/ledger.py').read_text()
+            request = dict(jsonrpc='2.0', id=1, method='tools/call',
+                           params=dict(name='bench_write', arguments=dict(path='ledger.py', text=reference)))
+            # The real MCP broker writes a passing submission, then dies inside
+            # its collection hook while stdin is still open (no EOF cleanup).
+            script = ('import os,sys; from pathlib import Path; '
+                      'from comparison.isolation import Workspace; '
+                      'from comparison.controls import mcp_server; '
+                      'Workspace.collect=lambda *args: os._exit(9); '
+                      'mcp_server(Path(sys.argv[1]))')
+            process = subprocess.Popen([sys.executable, '-c', script, str(config_path)],
+                                       stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            assert process.stdin is not None and process.stdout is not None and process.stderr is not None
+            try:
+                process.stdin.write((json.dumps(request) + '\n').encode())
+                process.stdin.flush()
+                self.assertEqual(process.wait(timeout=30), 9)
+            finally:
+                process.stdin.close()
+                process.stdout.close()
+                process.stderr.close()
+            self.assertFalse((trial / 'collected').exists())
+            controls.collect_submission(trial, config)
+            controls.dump(trial / 'worker-result.json', dict(status='completed', samples=[dict(tokens=1)]))
+            graded = grade(trial, cell)
+            self.assertEqual(graded['status'], 'pass', graded)
+            self.assertEqual((trial / 'collected/ledger.py').read_text(), reference)
+
     def test_launch_accepts_positional_root(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
