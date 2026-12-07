@@ -43,6 +43,7 @@ What failed while building and running this test, why, and what works. Read this
 - **Tuning writes `step4-status.md`; only an explicit freeze writes `results/setups.json`.** A retune that didn't freeze left the pilot on the old setups. A guard caught it.
 - **A change to shared runner behaviour updates or deletes the tests of the old behaviour in the same change.** The cell-end change left stale expectations and a timing-bound flake, so the full suite was red while the new path tests passed. The whole suite is green before any run.
 - **Check that a stage's entrypoint exists before prescribing its launch.** The sponsor ordered the scored launch while the runner had only smoke and pilot modes. The builder rightly stopped, and that cost a turn.
+- **Run the exact detached launch command, and confirm once it survived start-up before ending the turn.** The controls smoke was launched with `--root` against a positional argument and died in a second; tests and probes never ran the launch line, so a whole cycle was lost. One check ~30 s after launch (PID alive, journal past the queue event) is not polling.
 - **Build defensively, but not on every unknown.** Raising on every unexpected condition stopped the run again and again.
 
 ## Agents and tokens
