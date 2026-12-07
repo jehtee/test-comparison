@@ -71,6 +71,58 @@ class ControlTests(unittest.TestCase):
         self.assertEqual([t['name'] for t in controls.mcp_tools('P')], ['bench_read', 'bench_write'])
         self.assertEqual([t['name'] for t in controls.mcp_tools('C')], ['bench_read', 'bench_write', 'bench_run'])
 
+    def test_claude_init_fault_stops_worker_before_generation(self):
+        events = [
+            dict(tools=[], mcp_servers=[], mcp_server_errors=[dict(name='workspace', type='reserved_name')]),
+            dict(tools=[]),
+            dict(tools=['mcp__bench__bench_read']),
+        ]
+        for fields in events:
+            with self.subTest(fields=fields), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                config = dict(model='claude-sonnet-5-5', provider='claude-subscription', family='P', prompt='unused')
+                controls.dump(root / 'config.json', config)
+                event = dict(type='system', subtype='init', model=config['model'], **fields)
+                command = [sys.executable, '-c',
+                           f'import time; print({json.dumps(event)!r}, flush=True); time.sleep(60)']
+                with patch.object(controls, 'subscription_health', return_value=True), \
+                        patch.object(controls, 'claude_command', return_value=(command, dict(os.environ))):
+                    controls.claude_worker(root / 'config.json')
+                result = json.loads((root / 'worker-result.json').read_text())
+                self.assertEqual(result['status'], 'test_fault')
+                self.assertIn('Claude MCP init', result['error'])
+                self.assertEqual(result['samples'], [])
+                self.assertIn('init', (root / 'events.jsonl').read_text())
+
+    def test_claude_command_and_valid_init_use_bench_prefix(self):
+        config = dict(model='claude-sonnet-5-5', family='C', prompt='task')
+        command, _ = controls.claude_command(Path('/probe/config.json'), config)
+        mcp = json.loads(command[command.index('--mcp-config') + 1])
+        self.assertEqual(set(mcp['mcpServers']), {'bench'})
+        controls.validate_claude_init(dict(tools=[f'mcp__bench__{t["name"]}'
+                                                for t in controls.mcp_tools('C')]), 'C')
+
+    def test_sonnet_only_round_accepts_two_measured_cells(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / 'controls'
+            cells = controls.prepare_run(root, controls=('claude-sonnet-5-5',))
+            self.assertEqual([(c['family'], c['level'], c['replicate']) for c in cells],
+                             [('P', 1, 1), ('C', 1, 1)])
+
+            def worker(command, cwd, log, *args, **kwargs):
+                trial = log.parent
+                config = json.loads((trial / 'config.json').read_text())
+                controls.record_identity(trial, config, config['model'])
+                controls.dump(trial / 'samples.json', [dict(tokens=42, usage_source='aggregate')])
+                return dict(outcome='pass', reason='normal_exit')
+
+            with patch.object(controls, 'monitor_process', side_effect=worker), \
+                    patch('comparison.pilot.grade', return_value=dict(status='pass')), patch.object(page, 'main'):
+                controls.execute(root)
+            summary = json.loads((root / 'summary.json').read_text())
+            self.assertEqual(summary['outcomes'], {'pass': 2, 'model_failure': 0, 'test_fault': 0})
+            self.assertTrue(summary['acceptance_met'])
+
     def test_real_mcp_stdio_initialize_list_and_read(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / 'controls'

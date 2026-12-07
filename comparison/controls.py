@@ -164,15 +164,24 @@ def mcp_server(config_path):
     workspace.collect(root / 'collected')
 
 
-def claude_worker(config_path):
-    root = config_path.parent
-    config = json.loads(config_path.read_text())
-    recorder = Recorder(root, GENERATION_CEILING)
-    if not subscription_health(config):
-        raise RuntimeError('Claude owner subscription is not authenticated')
+class BrokerInitFault(RuntimeError):
+    pass
+
+
+def validate_claude_init(event, family):
+    if event.get('mcp_server_errors'):
+        raise BrokerInitFault(f"Claude MCP init errors: {event['mcp_server_errors']}")
+    expected = {f'mcp__bench__{tool["name"]}' for tool in mcp_tools(family)}
+    missing = expected - set(event.get('tools', []))
+    if missing:
+        raise BrokerInitFault(f'Claude MCP init missing broker tools: {sorted(missing)}')
+
+
+def claude_command(config_path, config):
+    """Shared by scored workers and real CLI broker preflights."""
     # --bare disables subscription auth, so use normal CLI auth with project
     # settings, hooks and other MCP servers disabled. Only broker tools exist.
-    mcp = {'mcpServers': {'workspace': {'command': sys.executable,
+    mcp = {'mcpServers': {'bench': {'command': sys.executable,
            'args': ['-m', 'comparison.controls', '--mcp', str(config_path)],
            'env': {'PYTHONPATH': str(REPO), 'TMPDIR': os.environ['TMPDIR']}}}}
     env = dict(os.environ, PYTHONPATH=str(REPO))
@@ -189,6 +198,16 @@ def claude_worker(config_path):
                '--settings', json.dumps({'disableAllHooks': True, 'autoMemoryEnabled': False}),
                '--system-prompt', 'Use only the declared workspace tools. Complete the task, preserving all public inputs.',
                config['prompt']]
+    return command, env
+
+
+def claude_worker(config_path):
+    root = config_path.parent
+    config = json.loads(config_path.read_text())
+    recorder = Recorder(root, GENERATION_CEILING)
+    if not subscription_health(config):
+        raise RuntimeError('Claude owner subscription is not authenticated')
+    command, env = claude_command(config_path, config)
     cli_home = root / 'cli-cwd'
     cli_home.mkdir()
     samples = {}
@@ -217,6 +236,7 @@ def claude_worker(config_path):
                     if event.get('type') == 'system' and event.get('subtype') == 'init':
                         record_identity(root, config, event['model'], transport='claude -p',
                                         hermes_unavailable='No Anthropic subscription credentials in Hermes')
+                        validate_claude_init(event, config['family'])
                     message = event.get('message', {})
                     inner = event.get('event', {})
                     if inner.get('type') == 'message_start':
@@ -250,6 +270,9 @@ def claude_worker(config_path):
             result = (json.loads((root / 'broker-result.json').read_text())
                       if (root / 'broker-result.json').exists() else
                       dict(status='test_fault', error=f'Claude CLI exited {process.returncode} without result'))
+    except BrokerInitFault as exc:
+        result = dict(status='test_fault', error=str(exc))
+        dump(root / 'samples.json', recorder.samples)
     except GenerationCeiling:
         result = dict(status='completed', reason='runaway_backstop',
                       grading=dict(status='model_failure'), evidence={'generation_ceiling': GENERATION_CEILING})
@@ -259,10 +282,10 @@ def claude_worker(config_path):
     dump(root / 'worker-result.json', dict(result, samples=recorder.samples))
 
 
-def prepare_run(root):
+def prepare_run(root, controls=CONTROLS):
     from comparison.pilot import prepare
     root.mkdir(parents=True, exist_ok=False)
-    cells = queue_cells(root.name, {}, CONTROL_ROUTES, subjects=(), levels=range(1, 2), replicates=range(1, 2))
+    cells = queue_cells(root.name, {}, CONTROL_ROUTES, controls=controls, subjects=(), levels=range(1, 2), replicates=range(1, 2))
     for index, cell in enumerate(cells):
         # Exactly the scored round's fixture seeds, not a new smoke fixture.
         cell['seed'] = 2010000 + cell['replicate'] * 1000 + (100 if cell['family'] == 'C' else 0) + cell['level']
@@ -308,6 +331,8 @@ def execute(root):
                 runner.transition(attempt, 'grading')
             graded = grade(trial, cell) if monitored['outcome'] == 'pass' else dict(
                 status=monitored['outcome'], reason=monitored['reason'], evidence=monitored)
+            if graded['status'] == 'test_fault':
+                raise RuntimeError(graded.get('reason', 'control infrastructure fault'))
             if not (trial / 'identity.json').exists():
                 raise RuntimeError('no real-route model identity evidence')
             samples = json.loads((trial / 'samples.json').read_text())
@@ -326,7 +351,7 @@ def execute(root):
         render()
     counts = {status: sum(c['status'] == status for c in outcomes) for status in ('pass', 'model_failure', 'test_fault')}
     dump(root / 'summary.json', dict(cells=outcomes, outcomes=counts,
-         acceptance_met=len(outcomes) == 4 and counts['test_fault'] == 0,
+         acceptance_met=bool(cells) and len(outcomes) == len(cells) and counts['test_fault'] == 0,
          next='sponsor review; no automatic next round'))
     render()
 
