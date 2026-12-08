@@ -23,16 +23,8 @@ def rows(path):
     return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
 
 
-def main():
-    ROOT.mkdir()  # Never overwrite evidence or automatically retry a run.
-    dump(ROOT / 'started.json', dict(pid=os.getpid(), pilot_started=False))
-    signal.signal(signal.SIGTERM, lambda *_: sys.exit('smoke terminated'))
-    shim = SmokeShim(ROOT / 'shim')
-    setup = json.loads(pilot.SETUPS.read_text())[MODEL]['setup']
-    log = shim.root / 'shim-3-smoke.jsonl'
-    original = pilot.Pilot
-    thinking = []
-
+def thinking_pilot(original, log, evidence_root, thinking):
+    """Share per-attempt thinking evidence between the smoke and pilot."""
     class SmokePilot(original):
         def launch(self, command, root, *args, **kwargs):
             offset = len(rows(log))
@@ -48,7 +40,20 @@ def main():
                         for row in requests))
                 thinking.append(record)
                 dump(Path(root) / 'shim-thinking.json', record)
-                dump(ROOT / 'thinking-totals.json', thinking)
+                dump(evidence_root / 'thinking-totals.json', thinking)
+    return SmokePilot
+
+
+def main():
+    ROOT.mkdir()  # Never overwrite evidence or automatically retry a run.
+    dump(ROOT / 'started.json', dict(pid=os.getpid(), pilot_started=False))
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit('smoke terminated'))
+    shim = SmokeShim(ROOT / 'shim')
+    setup = json.loads(pilot.SETUPS.read_text())[MODEL]['setup']
+    log = shim.root / 'shim-3-smoke.jsonl'
+    original = pilot.Pilot
+    thinking = []
+    SmokePilot = thinking_pilot(original, log, ROOT, thinking)
 
     try:
         shim.ensure_shim(3, setup, 'smoke')

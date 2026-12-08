@@ -23,9 +23,9 @@ SETUPS = REPO / 'results/setups.json'
 def selection(round_id, setups, smoke=False, smoke_models=('TensorFold/Laguna-S-2.1-MLX-4bit',), subset=None, scored=False, subjects=None):
     if scored and (smoke or subset is not None):
         raise TestFault('scored mode requires the full six-subject selection')
-    if subjects is not None and (not scored or not subjects or
+    if subjects is not None and (smoke or not subjects or
             not set(subjects) <= set(setups) or len(set(subjects)) != len(subjects)):
-        raise TestFault('subjects must be distinct reviewed models in scored mode')
+        raise TestFault('subjects must be distinct reviewed models in pilot or scored mode')
     cells = []
     seed_base = 2010000 if scored else (1810000 if smoke else 1910000)
     for replicate in range(1, 4 if scored else 2):
@@ -243,7 +243,7 @@ def main():
     parser.add_argument('--smoke-models', nargs='+', default=['TensorFold/Laguna-S-2.1-MLX-4bit'],
                         help='models for --smoke (each runs P1 and C1)')
     parser.add_argument('--cells', nargs='+', help='chosen cells as MODEL:P1 or MODEL:C1; original pilot seeds')
-    parser.add_argument('--subjects', nargs='+', help='reviewed subjects for --scored; all levels and replicates')
+    parser.add_argument('--subjects', nargs='+', help='reviewed subjects for pilot or --scored; all levels and replicates')
     parser.add_argument('--round', dest='round_id', help='round this scored run belongs to')
     parser.add_argument('--prepare-only', action='store_true')
     parser.add_argument('--prepared', action='store_true')
@@ -252,8 +252,8 @@ def main():
         parser.error('--prepare-only and --prepared are mutually exclusive')
     root = external(args.artifacts)
     setups = json.loads(SETUPS.read_text())
-    if (args.subjects is not None or args.round_id is not None) and not args.scored:
-        parser.error('--subjects and --round require --scored')
+    if args.round_id is not None and not args.scored:
+        parser.error('--round requires --scored')
     selected = set(args.subjects) if args.subjects is not None else set(args.smoke_models) if args.smoke else set(ELIGIBLE)
     allowed = set(ELIGIBLE) | {'qwen4:35b-a3b-nvfp4'}
     if (not set(ELIGIBLE) <= set(setups) <= allowed or not selected <= set(setups)

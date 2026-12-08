@@ -1,0 +1,80 @@
+import json
+from unittest.mock import patch
+
+import pytest
+
+from comparison import qwen4_pilot as subject
+from comparison.pilot import Pilot, selection
+from comparison.tuning import dump
+
+
+def test_pilot_selection_matches_historical_allocation():
+    setups = json.loads(subject.pilot.SETUPS.read_text())
+    cells = selection('new', setups, subjects=[subject.MODEL])
+    original = selection('old', setups)
+    identity = lambda c: (c['family'], c['level'], c['replicate'], c['seed'])
+    assert len(cells) == 32
+    assert {c['model'] for c in cells} == {subject.MODEL}
+    for model in {c['model'] for c in original}:
+        assert list(map(identity, cells)) == [identity(c) for c in original if c['model'] == model]
+
+
+@pytest.mark.parametrize('fault,zero', [(False, False), (False, True), (True, False)])
+def test_lifecycle_and_final_gate(tmp_path, fault, zero):
+    root = tmp_path / 'pilot'
+    root.mkdir()
+    run = root / 'run'
+    run.mkdir()
+    cells = [dict(cell_id=f'cell-{i}') for i in range(32)]
+    dump(run / 'manifest.json', dict(cells=cells))
+    stopped = []
+
+    def start(shim, index, setup, phase):
+        assert index == 3 and phase == 'pilot'
+
+    def launch(self, command, trial, *_args, **_kwargs):
+        with (root / 'shim/shim-3-pilot.jsonl').open('a') as log:
+            log.write(json.dumps(dict(id=str(trial), thinking_chars=0 if zero else 42,
+                                     complete=True, think='xhigh', num_ctx=65536)) + '\n')
+
+    def cli():
+        assert subject.sys.argv[1:3] == ['--subjects', subject.MODEL]
+        assert subject.sys.argv[-1] == '--prepared'
+        worker = subject.pilot.Pilot.__new__(subject.pilot.Pilot)
+        outcomes = []
+        for index in range(32):
+            trial = run / f'trial-{index:04}'
+            trial.mkdir()
+            worker.launch([], trial)
+            status = 'test_fault' if fault and index == 0 else 'pass'
+            outcomes.append(status)
+            dump(trial / 'classification.json', dict(status=status))
+        dump(run / 'summary.json', dict(outcomes=outcomes))
+
+    with patch.object(subject, 'ROOT', root), patch.object(subject, 'preflight', return_value={}), \
+         patch.object(subject.SmokeShim, 'ensure_shim', start), \
+         patch.object(subject.SmokeShim, 'stop_shim', lambda self: stopped.append(True)), \
+         patch.object(subject.pilot, 'main', cli), patch.object(Pilot, 'launch', launch), \
+         patch.object(subject.signal, 'signal'), patch.object(subject.sys, 'argv', ['pilot']):
+        if fault:
+            with pytest.raises(RuntimeError, match='pilot gate failed'):
+                subject.main()
+        else:
+            subject.main()
+    result = json.loads((root / 'finished.json').read_text())
+    assert result['passed'] is not fault
+    assert len(result['attempts']) == 32
+    assert len(result['zero_thinking_cells']) == (32 if zero else 0)
+    assert stopped == [True]
+    assert subject.pilot.Pilot is Pilot
+
+
+def test_start_failure_stops_owned_shim(tmp_path):
+    with patch.object(subject, 'ROOT', tmp_path), patch.object(subject, 'preflight', return_value={}), \
+         patch.object(subject.SmokeShim, 'ensure_shim', side_effect=RuntimeError('startup')), \
+         patch.object(subject.SmokeShim, 'stop_shim') as stop, \
+         patch.object(subject.signal, 'signal'), patch.object(subject.sys, 'argv', ['pilot']):
+        with pytest.raises(RuntimeError, match='startup'):
+            subject.main()
+    stop.assert_called_once()
+    assert subject.pilot.Pilot is Pilot
