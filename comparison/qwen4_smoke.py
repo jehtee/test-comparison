@@ -38,6 +38,7 @@ def thinking_pilot(original, log, evidence_root, thinking):
                     valid=bool(requests) and all(row.get('complete') and
                         row.get('think') == 'xhigh' and row.get('num_ctx') == 65536
                         for row in requests))
+                record['zero_thinking'] = record['thinking_chars'] == 0
                 thinking.append(record)
                 dump(Path(root) / 'shim-thinking.json', record)
                 dump(evidence_root / 'thinking-totals.json', thinking)

@@ -19,30 +19,40 @@ def test_pilot_selection_matches_historical_allocation():
         assert list(map(identity, cells)) == [identity(c) for c in original if c['model'] == model]
 
 
+@pytest.mark.parametrize('scored', [False, True])
 @pytest.mark.parametrize('fault,zero', [(False, False), (False, True), (True, False)])
-def test_lifecycle_and_final_gate(tmp_path, fault, zero):
+def test_lifecycle_and_final_gate(tmp_path, fault, zero, scored):
     root = tmp_path / 'pilot'
     root.mkdir()
     run = root / 'run'
     run.mkdir()
-    cells = [dict(cell_id=f'cell-{i}') for i in range(32)]
+    count = 96 if scored else 32
+    phase = 'scored' if scored else 'pilot'
+    argv = ['pilot']
+    if scored:
+        argv += ['--scored', '--subjects', subject.MODEL, '--round', 'scored-20261202T1858',
+                 '--artifacts', str(root), '--prepared']
+    cells = [dict(cell_id=f'cell-{i}') for i in range(count)]
     dump(run / 'manifest.json', dict(cells=cells))
     stopped = []
 
-    def start(shim, index, setup, phase):
-        assert index == 3 and phase == 'pilot'
+    def start(shim, index, setup, actual_phase):
+        assert index == 3 and actual_phase == phase
 
     def launch(self, command, trial, *_args, **_kwargs):
-        with (root / 'shim/shim-3-pilot.jsonl').open('a') as log:
+        with (root / f'shim/shim-3-{phase}.jsonl').open('a') as log:
             log.write(json.dumps(dict(id=str(trial), thinking_chars=0 if zero else 42,
                                      complete=True, think='xhigh', num_ctx=65536)) + '\n')
 
     def cli():
         assert subject.sys.argv[1:3] == ['--subjects', subject.MODEL]
         assert subject.sys.argv[-1] == '--prepared'
+        assert ('--scored' in subject.sys.argv) == scored
+        if scored:
+            assert subject.sys.argv[-3:-1] == ['--round', 'scored-20261202T1858']
         worker = subject.pilot.Pilot.__new__(subject.pilot.Pilot)
         outcomes = []
-        for index in range(32):
+        for index in range(count):
             trial = run / f'trial-{index:04}'
             trial.mkdir()
             worker.launch([], trial)
@@ -55,7 +65,8 @@ def test_lifecycle_and_final_gate(tmp_path, fault, zero):
          patch.object(subject.SmokeShim, 'ensure_shim', start), \
          patch.object(subject.SmokeShim, 'stop_shim', lambda self: stopped.append(True)), \
          patch.object(subject.pilot, 'main', cli), patch.object(Pilot, 'launch', launch), \
-         patch.object(subject.signal, 'signal'), patch.object(subject.sys, 'argv', ['pilot']):
+         patch.object(subject.signal, 'signal'), patch.object(subject.sys, 'argv', argv), \
+         patch.object(subject.pilot, 'external', side_effect=lambda path: path):
         if fault:
             with pytest.raises(RuntimeError, match='pilot gate failed'):
                 subject.main()
@@ -63,8 +74,9 @@ def test_lifecycle_and_final_gate(tmp_path, fault, zero):
             subject.main()
     result = json.loads((root / 'finished.json').read_text())
     assert result['passed'] is not fault
-    assert len(result['attempts']) == 32
-    assert len(result['zero_thinking_cells']) == (32 if zero else 0)
+    assert len(result['attempts']) == count
+    assert result['scored_started'] == scored
+    assert len(result['zero_thinking_cells']) == (count if zero else 0)
     assert stopped == [True]
     assert subject.pilot.Pilot is Pilot
 
