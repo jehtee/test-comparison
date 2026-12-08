@@ -19,6 +19,7 @@ import html
 import json
 import os
 import re
+import shlex
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -244,8 +245,8 @@ def setup_text(setup):
     think = json.dumps(setup.get("thinking") or {})
     if '"enable_thinking": false' in think or '"reasoning_effort": "none"' in think:
         parts.append("thinking off")
-    elif "enable_thinking" in think or "reasoning_effort" in think:
-        parts.append("thinking on")
+    elif "enable_thinking" in think or "reasoning_effort" in think or '"think":' in think:
+        parts.append("thinking on" if '"think": false' not in think else "thinking off")
     temp = ((setup.get("sampling") or {}).get("request_overrides") or {}).get("temperature")
     if temp is not None:
         parts.append(f"temperature {temp}")
@@ -271,7 +272,7 @@ def discover_runs():
     Directory names are identifiers, not a source of stage semantics.
     """
     runs = []
-    for path in ARTIFACTS.glob('*/manifest.json'):
+    for path in ARTIFACTS.rglob('manifest.json'):
         manifest = _load(path)
         cells = manifest.get('cells', [])
         if not cells:
@@ -284,7 +285,8 @@ def discover_runs():
             kind = ('scored' if manifest.get('scored') else
                     'pilot' if not manifest.get('smoke') and
                     all(levels == set(range(1, RUNGS + 1)) for levels in ladders.values()) else 'check')
-        runs.append(dict(name=path.parent.name, kind=kind, cells=run_cells(path.parent.name),
+        name = str(path.parent.relative_to(ARTIFACTS))
+        runs.append(dict(name=name, kind=kind, cells=run_cells(name),
                          created=path.stat().st_mtime, root=path.parent))
     return sorted(runs, key=lambda r: (r['created'], r['name']))
 
@@ -320,8 +322,19 @@ def runner_run(runs):
         command = subprocess.check_output(['ps', '-p', pid, '-o', 'command='], text=True)
     except (OSError, subprocess.SubprocessError):
         return None
-    matches = [run for run in runs if str(run['root']) in command or run['name'] in command]
-    return max(matches, key=lambda r: len(r['name'])) if matches else None
+    args = shlex.split(command)
+    artifacts = next((arg.split('=', 1)[1] for arg in args if arg.startswith('--artifacts=')), None)
+    if '--artifacts' in args:
+        index = args.index('--artifacts') + 1
+        artifacts = args[index] if index < len(args) else None
+    if artifacts:
+        root = Path(artifacts).resolve()
+        matches = [run for run in runs if run['root'].resolve().is_relative_to(root)]
+    else:
+        # Older runners take their run directory as a positional argument.
+        matches = [run for run in runs if str(run['root']) in args
+                   or any(Path(arg).name == f"run-{run['name']}.py" for arg in args)]
+    return max(matches, key=lambda r: len(r['root'].parts)) if matches else None
 
 
 def round_runs(runs):
@@ -330,7 +343,7 @@ def round_runs(runs):
     for run in runs:
         for original in run['cells']:
             cell = dict(original, source=run['root'])
-            key = cell.get('round', run['name'])
+            key = cell.get('round', run['name']) if run['kind'] in ('scored', 'controls') else run['name']
             group = rounds.setdefault(key, dict(run, cells={}))
             group.update(name=run['name'], root=run['root'], created=run['created'])
             prior = group['cells'].get(cell['cell_id'])
@@ -632,7 +645,7 @@ def _timing_table(state, runs=None):
            '<th>Median time per level</th><th>Completed levels / attempts</th></tr>']
     for label, path in sources:
         times = journal_times(path)
-        for short, full in MODELS:
+        for short, full in subjects():
             for family, name in (('P', 'Planning'), ('C', 'Coding')):
                 row = times.get((full, family))
                 if row is None and full not in {model for model, _ in times}:
@@ -681,13 +694,19 @@ def render():
     sizes = state.get("model_sizes", {})
     speeds, verdicts = gate_cells(state)
     tuning, pilot, scored = (state.get(k, {}) for k in ("tuning", "pilot", "scored"))
-    all_runs = sorted(round_runs(discover_runs()) + stage_runs(), key=lambda r: (r['created'], r['name']))
+    discovered = discover_runs()
+    stages = stage_runs()
+    all_runs = sorted(round_runs(discovered) + stages, key=lambda r: (r['created'], r['name']))
     live = runner_run(all_runs)
     control_runs = [run for run in all_runs if run['kind'] == 'controls']
     runs = [run for run in all_runs if run['kind'] not in ('controls', 'tuning', 'gate')]
     control_records = pilot_records(control_runs[-1]['cells'], regrade=False) if control_runs else {}
     latest = {run['kind']: run for run in runs}
     steps, now, last, nxt = live_status(state, all_runs)
+    active_run = runner_run(discovered + stages)
+    if active_run:
+        # The grid merges the round; the live counter describes this runner's work.
+        _, now, _, _ = live_status(state, [active_run])
     for run in all_runs:
         if run['kind'] != 'tuning':
             continue
@@ -703,7 +722,10 @@ def render():
     full_pilot = latest.get('pilot', {}).get('cells', [])
     check = latest.get('check', {}).get('cells', [])
     if full_pilot:
-        pilot = pilot_records(full_pilot, regrade=any(latest['pilot']['root'].glob('regrade-*')))
+        pilot = {}
+        for run in runs:
+            if run['kind'] == 'pilot':
+                pilot.update(pilot_records(run['cells'], regrade=any(run['root'].glob('regrade-*'))))
     if 'scored' in latest:
         scored = pilot_records(latest['scored']['cells'], regrade=False)
     # An abandoned journal cell must not retain a live clock/highlight.
@@ -775,7 +797,15 @@ def render():
         if v.get("reason"):
             gate_body += f"<div class=note>{_e(v['reason'])}</div>"
         gate_css = "bad" if out_model else "ok" if v.get("verdict") == "in" else "na"
-        st = setup_text((tuning.get(full) or {}).get("setup"))
+        chosen = tuning.get(full) or {}
+        st = setup_text(chosen.get("setup"))
+        if chosen.get('route', {}).get('shim'):
+            st += ' through the shim'
+            if any('thinking off' in setup_text(
+                    _load(run['root'] / 'setups.json').get(full, {}).get('setup'))
+                   for run in discovered if run['kind'] == 'scored'
+                   and any(c['model'] == full for c in run['cells'])):
+                st += '; earlier thinking-off scores are superseded'
         queued = not out_model and full not in tuning and full not in pilot and full not in scored
         row = [f"<td class=name><b>{_e(short)}</b>"
                + ('<div class=note>queued</div>' if queued else '')

@@ -226,11 +226,75 @@ class PageTests(unittest.TestCase):
                 if done:
                     self.assertEqual(sum(c['status'] == 'model_failure' for c in actual.values()), 10)
                     self.assertIn('48/48 done · 38 passed', text)
-                    self.assertIn('576 of 576 done', text)
+                    self.assertIn('10 of 10 done', text)
                 else:
-                    self.assertIn('566 of 576 done', text)
+                    self.assertIn('0 of 10 done', text)
                     self.assertEqual(text.count("superseded: pass'>"), 10)
                     self.assertIn('running; superseded: pass', text)
+
+    def test_nested_runs_bind_artifacts_and_merge_scored_cells(self):
+        import os
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            model = 'qwen4:35b-a3b-nvfp4'
+            cells = [dict(cell_id=f'scored-20261202T1858:{model}:{f}{level}:{rep}',
+                          attempt_id=f'{f}{level}:{rep}:1', model=model, family=f,
+                          level=level, replicate=rep, round='scored-20261202T1858')
+                     for rep in range(1, 4) for f in ('P', 'C') for level in range(1, 17)]
+            old = self.make_run(root, 'old', cells, done=96, scored=True)
+            (old / 'setups.json').write_text(json.dumps({model: dict(setup=dict(
+                thinking=dict(request_overrides=dict(reasoning_effort='none'))))}))
+            os.utime(old / 'manifest.json', (1, 1))
+            for parent in ('pilot-shim', 'scored-shim', 'smoke-shim'):
+                (root / parent).mkdir()
+            pilot_cells = [dict(c, round='run', cell_id=str(c['cell_id']).replace(
+                'scored-20261202T1858', 'run')) for c in cells[:32]]
+            prior_model = page.MODELS[0][1]
+            prior = self.make_run(root, 'prior-pilot', [dict(c, model=prior_model)
+                                  for c in pilot_cells], done=32, smoke=False)
+            os.utime(prior / 'manifest.json', (1, 1))
+            smoke = self.make_run(root, 'smoke-shim/run', pilot_cells[:2], done=2, smoke=True)
+            os.utime(smoke / 'manifest.json', (2, 2))
+            pilot = self.make_run(root, 'pilot-shim/run', pilot_cells, done=28, smoke=False)
+            with (pilot / 'journal.jsonl').open('a') as out:
+                out.write('\n')
+                for cell in pilot_cells[28:]:
+                    out.write(json.dumps(dict(kind='provisional', timestamp=4000,
+                        data=dict(attempt_id=cell['attempt_id'], outcome='model_failure'))) + '\n')
+            os.utime(pilot / 'manifest.json', (3, 3))
+            scored = self.make_run(root, 'scored-shim/run', cells, done=3, active=True, scored=True)
+            os.utime(scored / 'manifest.json', (4, 4))
+            setup = {model: dict(route=dict(shim='comparison.qwen4_shim'), setup=dict(
+                thinking=dict(request_overrides=dict(extra_body=dict(think='xhigh')))))}
+            (scored / 'setups.json').write_text(json.dumps(setup))
+            (root / 'runner.pid').write_text(str(os.getpid()))
+            # An unrelated run also named run must not match by basename or prefix.
+            self.command = f'python -m comparison.qwen4_pilot --artifacts "{root / "scored-shim"}" --scored'
+            with patch.object(page, 'ARTIFACTS', root):
+                discovered = page.discover_runs()
+                bound = page.runner_run(discovered)
+                self.assertIsNotNone(bound)
+                assert bound is not None
+                self.assertEqual(bound['name'], 'scored-shim/run')
+                merged = page.round_runs(discovered)
+                scored_round = next(r for r in merged if r['kind'] == 'scored')
+                self.assertEqual(len(scored_round['cells']), 96)
+                self.assertTrue(all(c['source'] == scored for c in scored_round['cells']))
+                self.assertEqual(sum(c['status'] == 'queued' for c in scored_round['cells']), 92)
+                text = page.render()
+                self.command = f'python --artifacts={root / "scored-shim-other"}'
+                self.assertIsNone(page.runner_run(discovered))
+            self.assertIn('scored round scored-shim/run: Qwen4, Planning level 4', text)
+            self.assertIn('elapsed; 3 of 96 done', text)
+            self.assertIn('thinking on', text)
+            self.assertIn('through the shim', text)
+            self.assertIn('earlier thinking-off scores are superseded', text)
+            row = text.split('<b>Qwen4</b>', 1)[1].split('</tr>', 1)[0]
+            self.assertIn('16/16 done · 16 passed', row)
+            self.assertIn('16/16 done · 12 passed', row)
+            self.assertIn('pilot-shim/run', text)
+            prior_row = text.split(f'<b>{page.MODELS[0][0]}</b>', 1)[1].split('</tr>', 1)[0]
+            self.assertIn('16/16 done · 16 passed', prior_row)
 
     def test_subjects_come_from_brief_and_unrun_subject_is_queued(self):
         with tempfile.TemporaryDirectory() as tmp:
