@@ -17,14 +17,14 @@ class PilotTests(unittest.TestCase):
 
     def test_reviewed_setups(self):
         self.assertEqual(set(self.setups), set(ELIGIBLE) | {'qwen4:35b-a3b-nvfp4'})
-        self.assertEqual(sum(v['status'] == 'inconclusive' for v in self.setups.values()), 4)
+        self.assertEqual(sum(v['status'] == 'inconclusive' for v in self.setups.values()), 3)
         retuned = {'TensorFold/Laguna-S-2.1-MLX-4bit',
                    'mlx-community/Qwen3.8-27B-4bit', 'mlx-community/gemma-4-31b-it-4bit'}
         for model, row in self.setups.items():
             self.assertGreaterEqual(row['tokens_per_second'], 15)
             self.assertEqual(set(row['setup']), {'context', 'thinking', 'sampling', 'session', 'subagents'})
             self.assertEqual(row['tuning_run_id'],
-                             'tuning-qwen4-20261207' if model == 'qwen4:35b-a3b-nvfp4' else
+                             'tuning-qwen4-shim-20261208' if model == 'qwen4:35b-a3b-nvfp4' else
                              'retune-no-greedy-thinking-20261130T1714' if model in retuned
                              else 'tuning-20261130T033740-streamed-usage')
 
