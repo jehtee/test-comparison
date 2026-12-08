@@ -20,6 +20,8 @@ What failed while building and running this test, why, and what works. Read this
 - **Some responses have no usage field.** Fall back to the live streamed count, label usage_source as streamed, and use the same fallback for the next request's remaining ceiling. Never treat missing usage as the model's fault.
 - **A cold model switch can outlast `inferctl switch`'s own wait.** Large MLX loads after an Ollama model timed out with "model server unreachable". Keep checking `inferctl verify --model` for up to 15 minutes before calling it a test fault (`comparison/gates.py` controller).
 - **inferctl reports the true loaded model**; `hermes status` can be stale. Ollama gives no process ID, so check identity by model and engine.
+- **Qwen4 thinking engages on native Ollama, not the current OpenAI route.** On the same non-scored prompt, native `think=true`/levels emitted 19k–25k thinking characters versus zero off; every OpenAI `reasoning_effort` and a real Hermes `extra_body.think=true` request emitted none. Request acceptance and larger completion usage do not establish engagement. Evidence: results/qwen4-thinking-probe-20261207.md.
+- **Importing `run_agent` can relaunch a standalone probe through Hermes bootstrap into an environment without its dependencies.** The wire check lost `httpx`; inspect the constructor with AST and import only the transport/runtime resolver when no agent execution is needed. No installation or environment changes are required.
 
 ## Test and runner design
 
