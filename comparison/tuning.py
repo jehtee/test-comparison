@@ -464,6 +464,8 @@ def probe_worker(path):
     runtime = resolve_runtime_provider(requested='adlerbot', target_model=config['model'])
     if runtime.get('source') != 'custom_provider:adlerbot':
         raise TestFault('probe provider is not explicit Adlerbot')
+    from comparison.qwen4_shim import route
+    runtime = route(runtime, config['model'])
     original = probes.request_body
     probes.request_body = lambda model: {**original(model), **config['probe_overrides']}
     try:

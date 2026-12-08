@@ -415,6 +415,9 @@ def main():
         runtime = resolve_runtime_provider(requested=requested, target_model=config["model"])
         if requested == 'adlerbot' and runtime.get("source") != "custom_provider:adlerbot":
             raise RuntimeError("Provider identity was not adlerbot")
+        if requested == 'adlerbot':
+            from comparison.qwen4_shim import route
+            runtime = route(runtime, config['model'])
         if config.get('control'):
             from comparison.controls import validate_subscription
             validate_subscription(runtime, config)

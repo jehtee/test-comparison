@@ -71,6 +71,7 @@
     "candidate": 2
   },
   "qwen4:35b-a3b-nvfp4": {
+    "route": {"base_url": "http://127.0.0.1:18084/v1", "upstream": "http://192.168.40.110:8080/api/chat", "shim": "comparison.qwen4_shim", "num_ctx": 65536, "default_think": "high", "control": "request_overrides.extra_body.think (boolean or level); overrides reasoning_effort", "verification": "results/qwen4-shim-20261207.md", "retuning": "not started; prior candidate below is historical, not thinking-verified"},
     "setup": {
       "context": {"context_length": 65536},
       "thinking": {"request_overrides": {"reasoning_effort": "none"}},
