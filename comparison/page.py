@@ -117,6 +117,21 @@ SQ = {"pass": "ok", "model_failure": "bad", "test_fault": "warn", "running": "ru
 CELL_RE = re.compile(r"([PC])(\d+) replicate (\d+)")
 
 
+def replicate_scores(runs):
+    """The grid's existing score: passed levels in each fully graded replicate."""
+    grid = {}
+    for run in runs if isinstance(runs, list) else []:
+        match = CELL_RE.search(str(run.get('note', '')))
+        if match:
+            grid[(int(match.group(3)), int(match.group(2)))] = run.get('status', 'queued')
+    scores = []
+    for rep in sorted({rep for rep, _ in grid}):
+        values = [grid.get((rep, level)) for level in range(1, RUNGS + 1)]
+        if all(value in ('pass', 'model_failure') for value in values):
+            scores.append(sum(value == 'pass' for value in values))
+    return scores
+
+
 def _grid(runs, live=True):
     """A 3 x 16 grid (replicate x rung) of squares coloured by outcome, plus a one-line summary."""
     grid, running, notes = {}, None, {}
@@ -144,11 +159,7 @@ def _grid(runs, live=True):
     finished = [v for v in grid.values() if v in ("pass", "model_failure", "test_fault")]
     passed = sum(v == "pass" for v in grid.values())
     summary = f"{len(finished)}/{len(grid)} done · {passed} passed"
-    reps = []
-    for rep in reps_present:
-        vals = [grid.get((rep, r)) for r in range(1, RUNGS + 1)]
-        if all(v in ("pass", "model_failure") for v in vals):
-            reps.append(sum(v == "pass" for v in vals))
+    reps = replicate_scores(runs)
     if len(reps) == 1 and len(reps_present) == 1:
         summary += f" · score {reps[0]}/{RUNGS}"
     if len(reps) == 3:
@@ -633,6 +644,37 @@ def _timing_table(state, runs=None):
     return '\n'.join(out + ['</table>'])
 
 
+def scored_details(cells, setups, speeds, verdicts):
+    """Completed-round detail, using exactly the grid's replicate scorer."""
+    import statistics
+
+    records = pilot_records(cells, regrade=False)
+    out = ['<h2>Scored round final results</h2>',
+           '<p>Scores count passed levels, including passes above a failed level. '
+           'Median time per level is the median of completed cell times across all replicates. '
+           'Tokens/s is the independently measured decode speed; controls are unranked.</p>',
+           '<table id=scored-final><tr><th>Model</th><th>Kind</th><th>Replicate scores</th>'
+           '<th>Spread</th><th>Median time per level</th><th>Tokens/s</th><th>Frozen setup</th></tr>']
+    for short, model in subjects() + CONTROLS:
+        setup = setups.get(model, {})
+        speed = speeds.get(model)
+        for family, name in FAMILIES:
+            runs = records.get(model, {}).get(family, [])
+            scores = replicate_scores(runs)
+            seconds = [r['seconds'] for r in runs if r.get('seconds') is not None
+                       and r['status'] in ('pass', 'model_failure')]
+            excluded = verdicts.get(model, {}).get('verdict') == 'out'
+            label = 'out at gate' if excluded else ', '.join(map(str, scores)) or 'not run'
+            frozen = json.dumps(setup, sort_keys=True) if setup else (
+                'default, untuned (control)' if (short, model) in CONTROLS else 'not frozen: out at gate')
+            out.append(f'<tr><td>{_e(short)}</td><td>{name}</td><td>{label}</td>'
+                       f'<td>{max(scores) - min(scores) if scores else "—"}</td>'
+                       f'<td>{_duration(statistics.median(seconds) if seconds else None)}</td>'
+                       f'<td>{f"{speed:.3f}" if speed else "not measured"}</td>'
+                       f'<td>{_e(frozen)}</td></tr>')
+    return '\n'.join(out + ['</table>'])
+
+
 def render():
     state = _load(ARTIFACTS / "site-state.json")
     ops = _load(ARTIFACTS / "ops-status.json")
@@ -801,6 +843,13 @@ def render():
                        f'<td>{_duration(classified.get("wall_seconds", cell.get("seconds")))}</td></tr>')
         out.append('</table>')
     out.append(_timing_table(state, runs))
+    final_cells = latest.get('scored', {}).get('cells', [])
+    if final_cells and all(c['status'] in ('pass', 'model_failure') for c in final_cells):
+        final_setups = {}
+        for cell in final_cells:
+            final_setups.update(_load(cell['source'] / 'setups.json'))
+        out.append(scored_details(final_cells + (control_runs[-1]['cells'] if control_runs else []),
+                                  final_setups, speeds, verdicts))
     return "\n".join(out).replace("@@NOW@@", _e(now))
 
 
