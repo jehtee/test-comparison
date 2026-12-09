@@ -25,6 +25,7 @@ What failed while building and running this test, why, and what works. Read this
 - **A retained local shim can still own the tuning port after a route check.** Identify its PID and exact command before stopping that historical shim; the retune runner must bind/check and own its own per-candidate shim, never silently reuse an existing listener.
 - **Qwen4 can wrap a requested bare-token artifact in JSON.** The shim smoke's first high run failed its exact-text contract despite successful tools; keep that evidence and use an identical explicit JSON contract for the paired route check, not a relaxed check after the fact (results/qwen4-shim-20261207.md).
 - **Importing `run_agent` can relaunch a standalone probe through Hermes bootstrap into an environment without its dependencies.** The wire check lost `httpx`; inspect the constructor with AST and import only the transport/runtime resolver when no agent execution is needed. No installation or environment changes are required.
+- **Ollama's MLX runner can panic (`metal::malloc Resource limit exceeded`) on one runaway-thinking request (~760k thinking chars).** Hermes's next request went through and the cell passed. A failed request inside a cell whose check classifies it is evidence, not a test fault; a gate that requires every request complete misreads it (sponsor-ruling-qwen4-shim-scored-20261209.md).
 
 ## Test and runner design
 
