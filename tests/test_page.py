@@ -159,6 +159,7 @@ class PageTests(unittest.TestCase):
             self.assertIn(f'<b>{short}</b>', text)
             if short != full:
                 self.assertNotIn(full, text)
+        self.assertNotRegex(text.lower(), r'<meta\b[^>]*http-equiv\s*=\s*[\'\"]?refresh\b')
         self.assertNotIn('Setup:', text)
         self.assertIn('context 8K', text)
         self.assertIn('score 16/16 · 1.0 min', text)

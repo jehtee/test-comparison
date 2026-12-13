@@ -46,7 +46,9 @@ Results page
 
 comparison/page.py is the sole renderer. python3 -m comparison.page writes
 ~/.hermes/artifacts/test-comparison/site/index.html; existing infrastructure
-serves it at http://192.168.50.100:18080/. Do not start a LAN server or edit
+serves it at http://192.168.50.100:18080/. Rendering is one-shot only, on run
+start/end and after each graded cell; there is no background renderer or browser
+auto-refresh. Reload by hand to see changes. Do not start a LAN server or edit
 scaffolding. comparison/results.py retains scoring, ranking and read-only
 journal access, without rendering or serving.
 

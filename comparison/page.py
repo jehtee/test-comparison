@@ -739,7 +739,7 @@ def render():
                                   latest.get('pilot', {}).get('name'))
     updated = dt.datetime.now().astimezone().strftime('%a %d %b %H:%M:%S %Z')
 
-    out = ["<!doctype html><meta charset=utf-8><meta http-equiv=refresh content=30><meta name=viewport content='width=device-width,initial-scale=1'>",
+    out = ["<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>",
            "<title>Model comparison</title><style>",
            ":root{--bg:#fff;--fg:#1d1d1f;--mut:#6e6e73;--line:#d2d2d7;--ok:#dff3e4;--bad:#fbe2e2;"
            "--warn:#fdf0d5;--run:#dde9fb;--na:#f2f2f4}",
@@ -885,28 +885,14 @@ def render():
 
 def main():
     import fcntl
-    import sys
-    import time
     site = ARTIFACTS / "site"
     site.mkdir(parents=True, exist_ok=True)
-    watch = '--watch' in sys.argv
-    # The singleton watch lock survives between ticks; the render lock also
-    # serializes existing runner-triggered one-shot renders with this loop.
-    with (site / 'watch.lock').open('a') as watcher:
-        if watch:
-            try:
-                fcntl.flock(watcher, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                return
-        while True:
-            with (site / 'render.lock').open('a') as lock:
-                fcntl.flock(lock, fcntl.LOCK_EX)
-                tmp = site / 'index.html.tmp'
-                tmp.write_text(render())
-                tmp.replace(site / 'index.html')
-            if not watch:
-                return
-            time.sleep(30)
+    # Serialize runner-triggered one-shot renders and publish atomically.
+    with (site / 'render.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        tmp = site / 'index.html.tmp'
+        tmp.write_text(render())
+        tmp.replace(site / 'index.html')
 
 
 if __name__ == "__main__":

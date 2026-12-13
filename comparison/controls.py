@@ -347,6 +347,7 @@ def execute(root):
     runner = Runner(Journal(root / 'journal.jsonl'))
     cells = json.loads((root / 'manifest.json').read_text())['cells']
     outcomes = []
+    render()
     for index, cell in enumerate(cells):
         trial, attempt = root / f'trial-{index:04}', cell['attempt_id']
         classification = trial / 'classification.json'
@@ -358,6 +359,7 @@ def execute(root):
             if runner.state()['attempts'][attempt]['state'] not in ('provisional', 'final'):
                 runner.outcome(attempt, graded['status'], reason=graded.get('reason'), evidence=str(trial), grading=graded)
             outcomes.append(dict(cell, **graded))
+            render()
             continue
         graded: dict[str, Any]
         started = time.monotonic()

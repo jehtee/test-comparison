@@ -183,6 +183,7 @@ class Pilot(Tuning):
                 graded = json.loads(classification.read_text())
                 if self.runner.state()['attempts'][attempt]['state'] not in ('provisional', 'final'):
                     self.runner.outcome(attempt, graded['status'], evidence=str(root), grading=graded)
+                self.publish()
                 return graded
             self.current = dict(model=model, attempt=attempt)
             try:

@@ -77,6 +77,8 @@ class FixtureRerun(Pilot):
     def publish(self, status='running'):
         # Do not replace the scored page with a partial ten-cell run.
         self.journal.append('fixture_rerun_status', status=status, source=str(self.source))
+        from comparison.page import main as render
+        render()
 
 
 def tree_hashes(source, excluded):
@@ -124,6 +126,8 @@ def merge(source, root, selected):
                    outcomes=dict(Counter(row['status'] for row in rows.values())))
     dump(source / 'summary.json', summary)
     assert load(source / 'summary.json') == summary
+    from comparison.page import main as render
+    render()
     return lines, summary
 
 

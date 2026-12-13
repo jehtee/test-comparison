@@ -54,6 +54,8 @@ class ShimTuning(tuning.Tuning):
     def site(self, reason=None, complete=False):
         tuning.dump(self.root / 'progress.json', dict(reason=reason, complete=complete,
                                                      subjects=self.progress))
+        from comparison.page import main as render
+        render()
 
     def stop_shim(self):
         if self.process is not None:
