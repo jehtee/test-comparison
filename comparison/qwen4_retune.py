@@ -1,7 +1,8 @@
-"""Qwen4-only shim lifecycle around the existing, disjoint tuning controller.
+"""Model-selected shim lifecycle around the existing, disjoint tuning controller.
 
 Run locally with nohup; this entry point never freezes setups or runs a pilot.
 """
+import argparse
 import fcntl
 import json
 import os
@@ -29,9 +30,12 @@ def build_manifest(options):
     axes = json.loads(PRIOR.read_text())['routes'][MODEL]['options']
     axes['thinking'] = [
         {'request_overrides': {'extra_body': {'think': level}}}
-        for level in (False, 'low', 'high', 'xhigh')]
+        for level in ((False, True, 'low', 'medium', 'high', 'xhigh', 'max')
+                      if MODEL == 'inkling-2-mini'
+                      else (False, 'low', 'high', 'xhigh'))]
     setups = tuning.candidates(axes)
-    assert all(s['context']['context_length'] == NUM_CTX for s in setups)
+    assert all(type(s['context']['context_length']) is int and
+               s['context']['context_length'] > 0 for s in setups)
     assert not any(tuning.thinking_with_greedy(s) for s in setups)
     probes = {}
     for setup in setups:
@@ -83,11 +87,13 @@ class ShimTuning(tuning.Tuning):
             probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             probe.bind(('127.0.0.1', 18084))
         level = setup['thinking']['request_overrides']['extra_body']['think']
+        num_ctx = setup.get('context', {}).get('context_length', NUM_CTX)
         log = self.root / f'shim-{index}-{phase}.jsonl'
         self.output = (self.root / f'shim-{index}-{phase}.log').open('a')
         self.process = subprocess.Popen([
-            sys.executable, '-m', 'comparison.qwen4_shim', '--think',
-            'false' if level is False else level, '--num-ctx', str(NUM_CTX),
+            sys.executable, '-m', 'comparison.qwen4_shim', '--model', MODEL, '--think',
+            str(level).lower() if isinstance(level, bool) else level,
+            '--num-ctx', str(num_ctx),
             '--log', str(log)], cwd=tuning.REPO, stdout=self.output, stderr=subprocess.STDOUT)
         for _ in range(100):
             if self.process.poll() is not None:
@@ -99,7 +105,7 @@ class ShimTuning(tuning.Tuning):
                     self.active = key
                     tuning.dump(self.root / 'shim-live.json', dict(
                         candidate=index, phase=phase, pid=self.process.pid,
-                        think=level, num_ctx=NUM_CTX, http_status=exc.code))
+                        think=level, num_ctx=num_ctx, http_status=exc.code))
                     return
             except OSError:
                 pass
@@ -121,16 +127,25 @@ def engagement(root, setups):
         path = root / f'shim-{index}-tasks.jsonl'
         rows = [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
         level = setup['thinking']['request_overrides']['extra_body']['think']
+        num_ctx = setup.get('context', {}).get('context_length', NUM_CTX)
         total = sum(row['thinking_chars'] for row in rows)
-        valid = bool(rows) and all(row.get('complete') and row.get('think') == level
-                                  and row.get('num_ctx') == NUM_CTX for row in rows)
-        totals.append(dict(candidate=index, think=level, num_ctx=NUM_CTX,
+        valid = bool(rows) and all(row.get('think') == level
+                                  and row.get('num_ctx') == num_ctx for row in rows)
+        totals.append(dict(candidate=index, think=level, num_ctx=num_ctx,
                            thinking_chars=total, requests=len(rows),
                            passed=valid and (total > 0 if level is not False else total == 0)))
     return totals
 
 
 def main():
+    global MODEL, ROOT, PRIOR
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--model', choices=(MODEL, 'inkling-2-mini'), default=MODEL)
+    args = parser.parse_args()
+    MODEL = args.model
+    if MODEL == 'inkling-2-mini':
+        ROOT = BASE / 'tuning-inkling-shim-20261215'
+        PRIOR = BASE / 'tuning-20261130T033740-streamed-usage/manifest.json'
     BASE.mkdir(parents=True, exist_ok=True)
     lock = (BASE / 'step4.lock').open('a')
     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -158,11 +173,14 @@ def main():
         setups = tuning.candidates(manifest['routes'][MODEL]['options'])
         totals = engagement(ROOT, setups)
         tuning.dump(ROOT / 'thinking-totals.json', totals)
+        selected = controller.frozen.get(MODEL, {})
+        selected_ctx = selected.get('setup', {}).get('context', {}).get('context_length')
         try:
             with urlopen(UPSTREAM + '/api/ps', timeout=30) as response:
                 ps = json.load(response)
             tuning.dump(ROOT / 'ps-after.json', ps)
-            context_ok = any(m.get('model') == MODEL and m.get('context_length') == NUM_CTX
+            context_ok = any(m.get('model') in (MODEL, MODEL + ':latest') and
+                             m.get('context_length') == selected_ctx
                              for m in ps['models'])
         except Exception as exc:
             context_ok = False

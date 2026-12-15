@@ -36,6 +36,47 @@ class RetuneTests(unittest.TestCase):
             self.assertEqual(wire['think'], setup['thinking']['request_overrides']['extra_body']['think'])
             self.assertFalse(tuning.thinking_with_greedy(setup))
 
+    def test_inkling_existing_axes_and_boolean_controls(self):
+        model = 'inkling-2-mini'
+        axes = dict(context=[{'context_length': 80912}, {'context_length': 1048576}],
+                    thinking=[{}], sampling=[{}], session=[{}], subagents=[{}])
+        with tempfile.TemporaryDirectory() as folder:
+            prior = Path(folder) / 'manifest.json'
+            prior.write_text(json.dumps({'routes': {model: {'options': axes}}}))
+            with patch.object(run, 'MODEL', model), patch.object(run, 'PRIOR', prior), patch.object(
+                    run, 'checked_tuning_kwargs', side_effect=lambda s, _: {
+                        'request_overrides': s['thinking']['request_overrides']}):
+                route = run.build_manifest({})['routes'][model]
+        setups = tuning.candidates(route['options'])
+        self.assertEqual(len(setups), 7)
+        for axis in ('context', 'sampling', 'session', 'subagents'):
+            self.assertEqual(route['options'][axis], axes[axis])
+        self.assertEqual({s['thinking']['request_overrides']['extra_body']['think']
+                          for s in setups if s['thinking'] is not None},
+                         {False, True, 'low', 'medium', 'high', 'xhigh', 'max'})
+        for value in (False, True, 'high'):
+            setup = dict(sampling={'request_overrides': {'temperature': 0}},
+                         thinking={'request_overrides': {'extra_body': {'think': value}}})
+            assert setup['thinking'] is not None
+            self.assertEqual(tuning.thinking_with_greedy(setup), value is not False)
+
+    def test_inkling_local_shim_uses_candidate_context(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(run, 'MODEL', 'inkling-2-mini'):
+            controller = run.ShimTuning(Path(folder), {}, subjects=(run.MODEL,))
+            setup = dict(context={'context_length': 80912},
+                         thinking={'request_overrides': {'extra_body': {'think': True}}})
+            try:
+                controller.ensure_shim(0, setup, 'tasks')
+                command = controller.process.args
+                self.assertIn('inkling-2-mini', command)
+                self.assertIn('true', command)
+                self.assertIn('80912', command)
+                self.assertEqual(json.loads((Path(folder) / 'shim-live.json').read_text())['num_ctx'], 80912)
+                process = controller.process
+            finally:
+                controller.stop_shim()
+            self.assertIsNotNone(process.poll())
+
     def test_totals_exclude_speed_and_holdouts_and_reject_empty_thinking(self):
         setups = [{'thinking': {'request_overrides': {'extra_body': {'think': level}}}}
                   for level in (False, 'high')]

@@ -64,7 +64,7 @@ def candidates(options):
         values = set(enumerate(combo))
         pairs = set(itertools.combinations(sorted(values), 2))
         return values, pairs
-    while combinations and len(selected) < 6:
+    while combinations and len(selected) < max(6, max(map(len, options.values()))):
         def score(combo):
             values, pairs = coverage(combo)
             return len(values - seen_values), len(pairs - seen_pairs)
@@ -92,7 +92,11 @@ def thinking_with_greedy(setup):
     if temperature != 0:
         return False
     thinking = (setup.get('thinking') or {}).get('request_overrides') or {}
-    kwargs = (thinking.get('extra_body') or {}).get('chat_template_kwargs') or {}
+    extra = thinking.get('extra_body') or {}
+    native = extra.get('think', thinking.get('think'))
+    if native is not None:
+        return native is not False
+    kwargs = extra.get('chat_template_kwargs') or {}
     if kwargs.get('enable_thinking') is False or thinking.get('reasoning_effort') == 'none':
         return False
     return bool(kwargs.get('enable_thinking') or thinking.get('reasoning_effort'))
@@ -378,8 +382,9 @@ def checked_manifest(path, runtime_options, subjects=None):
         if route['hard_limit'] is not None and (type(route['hard_limit']) is not int or route['hard_limit'] <= 0):
             raise TestFault('invalid discovered route hard limit')
         setups = candidates(route['options'])
-        if not 1 <= len(setups) <= 6 or len({fingerprint(s) for s in setups}) != len(setups):
-            raise TestFault('discovery must provide 1–6 distinct legal setups: ' + model)
+        limit = max(6, max(map(len, route['options'].values())))
+        if not 1 <= len(setups) <= limit or len({fingerprint(s) for s in setups}) != len(setups):
+            raise TestFault('discovery must provide distinct legal setups within value-coverage limit: ' + model)
         route['setup_count'] = len(setups)
         for dimension in OPTION_ORDER:
             evidence = route.get('sources', {}).get(dimension, [])
