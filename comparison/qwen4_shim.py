@@ -1,4 +1,4 @@
-"""Local, Qwen4-only OpenAI chat-completions to native Ollama adapter.
+"""Local, model-parameterised OpenAI chat-completions to native Ollama adapter.
 
 Run: python3 -m comparison.qwen4_shim --log /absolute/path/requests.jsonl
 No credentials, prompts, thinking text or tool arguments are logged.
@@ -20,8 +20,8 @@ NUM_CTX = 65536
 
 
 def route(runtime, model):
-    """Change only Qwen4's base URL; retain the resolved provider identity."""
-    return dict(runtime, base_url=BASE_URL) if model == MODEL else runtime
+    """Route approved thinking models; retain the resolved provider identity."""
+    return dict(runtime, base_url=BASE_URL) if model in (MODEL, 'inkling-2-mini') else runtime
 
 
 def thinking(value):
@@ -34,9 +34,9 @@ def thinking(value):
     raise ValueError('think must be true, false or an Ollama thinking level')
 
 
-def native_request(body, default_think, num_ctx) -> dict[str, Any]:
-    if body.get('model') != MODEL:
-        raise ValueError('this shim serves only ' + MODEL)
+def native_request(body, default_think, num_ctx, model=MODEL) -> dict[str, Any]:
+    if body.get('model') != model:
+        raise ValueError('this shim serves only ' + model)
     names = {}
     messages = []
     for source in body['messages']:
@@ -65,7 +65,7 @@ def native_request(body, default_think, num_ctx) -> dict[str, Any]:
         options['num_predict'] = limit
     options['num_ctx'] = num_ctx
     value = body.get('think', body.get('reasoning_effort', default_think))
-    result = dict(model=MODEL, messages=messages, options=options,
+    result = dict(model=model, messages=messages, options=options,
                   think=thinking(default_think if value is None else value),
                   stream=bool(body.get('stream', False)))
     if body.get('tools'):
@@ -123,13 +123,13 @@ class Handler(BaseHTTPRequestHandler):
         record: dict[str, Any] = dict(id='chatcmpl-' + uuid.uuid4().hex, thinking_chars=0, tool_calls=0)
         try:
             body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
-            native = native_request(body, self.server.think, self.server.num_ctx)
-            record.update(think=native['think'], num_ctx=self.server.num_ctx, stream=native['stream'])
+            native = native_request(body, self.server.think, self.server.num_ctx, self.server.model)
+            record.update(model=native['model'], think=native['think'], num_ctx=self.server.num_ctx, stream=native['stream'])
             request = Request(self.server.upstream + '/api/chat',
                               data=json.dumps(native).encode(),
                               headers={'Content-Type': 'application/json'})
             with urlopen(request, timeout=600) as response:
-                envelope = dict(id=record['id'], created=int(time.time()), model=MODEL)
+                envelope = dict(id=record['id'], created=int(time.time()), model=native['model'])
                 if not native['stream']:
                     raw = json.load(response)
                     if raw.get('error'):
@@ -193,6 +193,7 @@ class Handler(BaseHTTPRequestHandler):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--model', default=MODEL)
     parser.add_argument('--port', type=int, default=18084)
     parser.add_argument('--upstream', default=UPSTREAM)
     parser.add_argument('--think', type=thinking, default='high')
@@ -203,6 +204,7 @@ def main():
         parser.error('--num-ctx must be positive')
     args.log.parent.mkdir(parents=True, exist_ok=True)
     server: Any = ThreadingHTTPServer(('127.0.0.1', args.port), Handler)
+    server.model = args.model
     server.think, server.num_ctx = args.think, args.num_ctx
     server.upstream, server.log_path = args.upstream.rstrip('/'), args.log
     server.serve_forever()

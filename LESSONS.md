@@ -16,6 +16,8 @@ What failed while building and running this test, why, and what works. Read this
 
 ## Engines and host (Adlerbot)
 
+- **`inferctl verify --model` returns the bare model name, not status fields.** Assert that name directly; the `gates.identity` parser is for status output, not verify output (inkling shim route check, 2026-12-15; preflight failed before any Hermes request).
+- **Ollama `/api/ps` expands untagged inkling to `inkling-2-mini:latest`.** Retain that exact returned identity alongside requested `inkling-2-mini`; an exact untagged-name lookup in the route-check verifier fails even after a successful job (2026-12-15).
 - **Speed has to be measured on its own.** Timing taken inside an agent job is skewed by tool calls and buffered streams. Measure decode tokens/s with three plain streamed completions of at least 512 tokens each, and take the median.
 - **MLX gives no live token count.** Usage arrives only when generation ends, and `/metrics` returns 404. For liveness, use bytes on the response stream. Don't treat either as a speed measurement.
 - **Some responses have no usage field.** Fall back to the live streamed count, label usage_source as streamed, and use the same fallback for the next request's remaining ceiling. Never treat missing usage as the model's fault.

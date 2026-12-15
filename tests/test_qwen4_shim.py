@@ -43,7 +43,8 @@ class ShimTests(unittest.TestCase):
 
     def test_route_finish_usage(self):
         runtime = {'base_url': 'original', 'provider': 'unchanged'}
-        self.assertIs(route(runtime, 'inkling-2-mini'), runtime)
+        self.assertEqual(route(runtime, 'inkling-2-mini'), dict(runtime, base_url=BASE_URL))
+        self.assertIs(route(runtime, 'qwen3.8-flash-next:125b-mlx'), runtime)
         self.assertEqual(route(runtime, MODEL), dict(runtime, base_url=BASE_URL))
         self.assertEqual(usage({'prompt_eval_count': 3, 'eval_count': 4}),
                          dict(prompt_tokens=3, completion_tokens=4, total_tokens=7))
@@ -51,9 +52,18 @@ class ShimTests(unittest.TestCase):
         self.assertEqual(finish({'done_reason': 'length'}, 1), 'length')
         self.assertEqual(finish({}, 0), 'stop')
 
+    def test_parameterised_model(self):
+        body = dict(model='inkling-2-mini', messages=[], think=True)
+        native = native_request(body, 'high', 65536, 'inkling-2-mini')
+        self.assertEqual(native['model'], 'inkling-2-mini')
+        self.assertIs(native['think'], True)
+        with self.assertRaises(ValueError):
+            native_request(body, 'high', 65536)
+
     def test_http_stream_and_nonstream(self):
         with tempfile.TemporaryDirectory() as root:
             server: Any = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+            server.model = MODEL
             server.think, server.num_ctx = 'high', 65536
             server.upstream, server.log_path = 'http://upstream', Path(root) / 'log.jsonl'
             worker = threading.Thread(target=server.serve_forever, daemon=True)
@@ -62,14 +72,17 @@ class ShimTests(unittest.TestCase):
                 {'function': {'name': 'read', 'arguments': {}}}]), done=True,
                 prompt_eval_count=3, eval_count=4)
             try:
-                for stream in (False, True):
+                for model, stream in ((MODEL, False), (MODEL, True),
+                                      ('inkling-2-mini', False), ('inkling-2-mini', True)):
+                    server.model = model
                     wire = json.dumps(raw).encode() + (b'\n' if stream else b'')
                     with patch('comparison.qwen4_shim.urlopen', return_value=io.BytesIO(wire)) as upstream:
                         request = Request(f'http://127.0.0.1:{server.server_port}/v1/chat/completions',
-                            data=json.dumps(dict(model=MODEL, messages=[], stream=stream,
+                            data=json.dumps(dict(model=model, messages=[], stream=stream,
                                                  stream_options={'include_usage': True})).encode())
                         with urlopen(request) as response:
                             result = response.read().decode()
+                        self.assertEqual(json.loads(upstream.call_args.args[0].data)['model'], model)
                         self.assertEqual(json.loads(upstream.call_args.args[0].data)['options']['num_ctx'], 65536)
                         if stream:
                             self.assertIn('data: [DONE]', result)
@@ -87,5 +100,5 @@ class ShimTests(unittest.TestCase):
                 server.server_close()
                 worker.join()
             records = [json.loads(line) for line in server.log_path.read_text().splitlines()]
-            self.assertEqual([r['thinking_chars'] for r in records], [6, 6])
+            self.assertEqual([r['thinking_chars'] for r in records], [6, 6, 6, 6])
             self.assertTrue(all(r['complete'] for r in records))
