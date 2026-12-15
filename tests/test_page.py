@@ -14,6 +14,44 @@ class PageTests(unittest.TestCase):
         command = patch.object(page.subprocess, 'check_output', side_effect=lambda *a, **k: self.command)
         command.start()
         self.addCleanup(command.stop)
+        events = tempfile.TemporaryDirectory()
+        self.addCleanup(events.cleanup)
+        self.events = Path(events.name) / 'events.jsonl'
+        supervisor = patch.object(page, 'SUPERVISOR_EVENTS', self.events)
+        supervisor.start()
+        self.addCleanup(supervisor.stop)
+
+    def test_operations_work_without_runner(self):
+        for now in ('Hermes working: retune inkling-2-mini through the shim',
+                    'Sponsor reviewing inkling-2-mini', 'Waiting on the cap'):
+            with self.subTest(now=now), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                updated = '2026-12-15T14:16:45-08:00'
+                (root / 'ops-status.json').write_text(json.dumps(dict(now=now, updated=updated)))
+                # An earlier end must not hide a restarted supervisor's current step.
+                self.events.write_text('\n'.join(json.dumps(event) for event in (
+                    dict(event='end', status='done'), dict(event='step', status='running'))))
+                for pid in (None, '0'):
+                    if pid is not None:
+                        (root / 'runner.pid').write_text(pid)
+                    with patch.object(page, 'ARTIFACTS', root):
+                        text = page.render()
+                    self.assertIn(f'<b>Running now:</b> {now} ({page._when(updated)})', text)
+                    self.assertNotIn('nothing is running', text)
+
+    def test_ended_supervisor_without_runner(self):
+        for status in ('done', 'failed'):
+            with self.subTest(status=status), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                (root / 'runner.pid').write_text('0')
+                (root / 'ops-status.json').write_text(json.dumps(dict(
+                    now='Hermes working: retune inkling-2-mini', updated='2026-12-15T14:16:45-08:00')))
+                self.events.write_text('\n'.join(json.dumps(event) for event in (
+                    dict(event='step', status='running'), dict(event='end', status=status))))
+                with patch.object(page, 'ARTIFACTS', root):
+                    text = page.render()
+                self.assertIn('<b>Running now:</b> nothing is running', text)
+                self.assertNotIn('Hermes working:', text)
 
     def test_durable_cell_clock_and_separate_check(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -362,7 +400,7 @@ class PageTests(unittest.TestCase):
             with patch.object(page, 'ARTIFACTS', root):
                 text = page.render()
             self.assertIn("class='done'>✓ scored round", text)
-            self.assertIn('<b>Running now:</b> nothing is running', text)
+            self.assertIn('<b>Running now:</b> operations status unavailable', text)
             self.assertIn('<b>Last finished:</b> scored round', text)
             self.assertIn('run 3: 16/16 done · 16 passed · score 16/16', text)
             self.assertNotIn('elapsed (live)', text)
@@ -374,7 +412,7 @@ class PageTests(unittest.TestCase):
             (root / 'runner.pid').write_text('0')
             with patch.object(page, 'ARTIFACTS', root):
                 text = page.render()
-            self.assertIn('<b>Running now:</b> nothing is running', text)
+            self.assertIn('<b>Running now:</b> operations status unavailable', text)
             self.assertNotIn("class='running'>● scored round", text)
             self.assertNotIn('elapsed (live)', text)
             self.assertNotIn("class='fam runcell'", text)
@@ -420,7 +458,7 @@ class PageTests(unittest.TestCase):
                     self.assertNotIn('setup chosen', row)
                 self.command = 'python unrelated.py'
                 with patch.object(page, 'ARTIFACTS', root):
-                    self.assertIn('<b>Running now:</b> nothing is running', page.render())
+                    self.assertIn('<b>Running now:</b> operations status unavailable', page.render())
 
     def test_legacy_pilot_and_subset_check_discovered_without_run_names(self):
         with tempfile.TemporaryDirectory() as tmp:

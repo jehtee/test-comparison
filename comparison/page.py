@@ -26,6 +26,7 @@ from typing import Any
 
 REPO = Path(__file__).resolve().parent.parent
 ARTIFACTS = Path.home() / ".hermes/artifacts/test-comparison"
+SUPERVISOR_EVENTS = REPO.parent / 'scaffolding' / REPO.name / 'events.jsonl'
 
 MODELS = [  # brief order; short name, full name
     ("Laguna-S-2.1", "TensorFold/Laguna-S-2.1-MLX-4bit"),
@@ -371,6 +372,25 @@ def runner_alive():
         return False
 
 
+def operations_status(ops):
+    """No trial runner does not mean the supervisor has stopped working."""
+    last = {}
+    try:
+        with SUPERVISOR_EVENTS.open() as events:
+            for line in events:
+                try:
+                    last = json.loads(line)
+                except ValueError:
+                    continue
+    except OSError:
+        pass
+    if last.get('event') == 'end' and last.get('status') in ('done', 'failed'):
+        return 'nothing is running'
+    now = ops.get('now') or 'operations status unavailable'
+    when = _when(ops.get('updated'))
+    return f'{now} ({when})' if when else now
+
+
 def live_status(state, runs):
     steps = step_status(state, {})
     for name in STEPS:
@@ -707,6 +727,8 @@ def render():
     if active_run:
         # The grid merges the round; the live counter describes this runner's work.
         _, now, _, _ = live_status(state, [active_run])
+    else:
+        now = operations_status(ops)
     for run in all_runs:
         if run['kind'] != 'tuning':
             continue
