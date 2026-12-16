@@ -19,16 +19,20 @@ def test_pilot_selection_matches_historical_allocation():
         assert list(map(identity, cells)) == [identity(c) for c in original if c['model'] == model]
 
 
-@pytest.mark.parametrize('scored', [False, True])
+@pytest.mark.parametrize('model,scored', [(subject.MODEL, False), (subject.MODEL, True),
+                                        ('inkling-2-mini', False)])
 @pytest.mark.parametrize('fault,zero', [(False, False), (False, True), (True, False)])
-def test_lifecycle_and_final_gate(tmp_path, fault, zero, scored):
-    root = tmp_path / 'pilot'
+def test_lifecycle_and_final_gate(tmp_path, fault, zero, scored, model):
+    root = tmp_path / ('pilot-inkling-shim-20261215' if model == 'inkling-2-mini' else 'pilot')
     root.mkdir()
     run = root / 'run'
     run.mkdir()
     count = 96 if scored else 32
     phase = 'scored' if scored else 'pilot'
-    argv = ['pilot']
+    argv = ['pilot', '--model', model]
+    frozen = json.loads(subject.pilot.SETUPS.read_text())[model]
+    candidate = frozen['candidate']
+    think = frozen['setup']['thinking']['request_overrides']['extra_body']['think']
     if scored:
         argv += ['--scored', '--subjects', subject.MODEL, '--round', 'scored-20261202T1858',
                  '--artifacts', str(root), '--prepared']
@@ -37,15 +41,16 @@ def test_lifecycle_and_final_gate(tmp_path, fault, zero, scored):
     stopped = []
 
     def start(shim, index, setup, actual_phase):
-        assert index == 3 and actual_phase == phase
+        assert index == candidate and actual_phase == phase
+        assert shim.model == model
 
     def launch(self, command, trial, *_args, **_kwargs):
-        with (root / f'shim/shim-3-{phase}.jsonl').open('a') as log:
+        with (root / f'shim/shim-{candidate}-{phase}.jsonl').open('a') as log:
             log.write(json.dumps(dict(id=str(trial), thinking_chars=0 if zero else 42,
-                                     complete=True, think='xhigh', num_ctx=65536)) + '\n')
+                                     complete=True, think=think, num_ctx=65536)) + '\n')
 
     def cli():
-        assert subject.sys.argv[1:3] == ['--subjects', subject.MODEL]
+        assert subject.sys.argv[1:3] == ['--subjects', model]
         assert subject.sys.argv[-1] == '--prepared'
         assert ('--scored' in subject.sys.argv) == scored
         if scored:
@@ -61,7 +66,8 @@ def test_lifecycle_and_final_gate(tmp_path, fault, zero, scored):
             dump(trial / 'classification.json', dict(status=status))
         dump(run / 'summary.json', dict(outcomes=outcomes))
 
-    with patch.object(subject, 'ROOT', root), patch.object(subject, 'preflight', return_value={}), \
+    with patch.object(subject, 'ROOT', root), patch.object(subject, 'ARTIFACTS', tmp_path), \
+         patch.object(subject, 'preflight', return_value=frozen['setup']), \
          patch.object(subject.SmokeShim, 'ensure_shim', start), \
          patch.object(subject.SmokeShim, 'stop_shim', lambda self: stopped.append(True)), \
          patch.object(subject.pilot, 'main', cli), patch.object(Pilot, 'launch', launch), \
@@ -82,7 +88,8 @@ def test_lifecycle_and_final_gate(tmp_path, fault, zero, scored):
 
 
 def test_start_failure_stops_owned_shim(tmp_path):
-    with patch.object(subject, 'ROOT', tmp_path), patch.object(subject, 'preflight', return_value={}), \
+    setup = json.loads(subject.pilot.SETUPS.read_text())[subject.MODEL]['setup']
+    with patch.object(subject, 'ROOT', tmp_path), patch.object(subject, 'preflight', return_value=setup), \
          patch.object(subject.SmokeShim, 'ensure_shim', side_effect=RuntimeError('startup')), \
          patch.object(subject.SmokeShim, 'stop_shim') as stop, \
          patch.object(subject.signal, 'signal'), patch.object(subject.sys, 'argv', ['pilot']):

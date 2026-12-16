@@ -15,24 +15,35 @@ ROOT = ARTIFACTS / 'pilot-qwen4-shim-20261208'
 PRIOR = ARTIFACTS / 'resize1-repeat-pilot-20261130/manifest.json'
 
 
-def preflight(root=None, scored=False, round_id=None):
+def preflight(root=None, scored=False, round_id=None, model=MODEL):
     root = ROOT if root is None else root
     manifest = json.loads((root / 'run/manifest.json').read_text())
     setups = json.loads(pilot.SETUPS.read_text())
+    commit, candidate = ('cb66810', 6) if model == 'inkling-2-mini' else ('e365369', 3)
     frozen = json.loads(subprocess.check_output(
-        ['git', 'show', 'e365369:results/setups.json'], cwd=REPO))[MODEL]
-    assert setups[MODEL] == frozen and frozen['candidate'] == 3
+        ['git', 'show', f'{commit}:results/setups.json'], cwd=REPO))[model]
+    assert setups[model] == frozen and frozen['candidate'] == candidate
+    assert frozen['route']['base_url'] == 'http://127.0.0.1:18084/v1'
+    assert frozen['route']['shim'] == 'comparison.qwen4_shim'
+    if model == 'inkling-2-mini':
+        assert not scored
+        assert frozen['setup']['thinking']['request_overrides']['extra_body']['think'] == 'max'
+        assert frozen['setup']['context']['context_length'] == 65536
+        expected = [(family, level, 1, base + level) for family, base in
+                    [('P', 1911000), ('C', 1911100)] for level in range(1, 17)]
+        assert [(c['family'], c['level'], c['replicate'], c['seed'])
+                for c in manifest['cells']] == expected
     assert frozen['status'] == 'frozen'
     assert GENERATION_CEILING == 300000
     assert not manifest['smoke'] and manifest['scored'] == scored
     assert manifest['setups_sha256'] == fingerprint(setups)
     cells = manifest['cells']
-    assert len(cells) == (96 if scored else 32) and {c['model'] for c in cells} == {MODEL}
+    assert len(cells) == (96 if scored else 32) and {c['model'] for c in cells} == {model}
     identity = lambda c: (c['family'], c['level'], c['replicate'], c['seed'])
     actual = [identity(c) for c in cells]
     prior = (ARTIFACTS / 'scored-qwen4-20261207T130652/manifest.json') if scored else PRIOR
     historical = json.loads(prior.read_text())['cells']
-    models = [MODEL] if scored else sorted({c['model'] for c in historical})
+    models = [model] if scored else sorted({c['model'] for c in historical})
     assert models and all(actual == [identity(c) for c in historical if c['model'] == model]
                           for model in models)
     if scored:
@@ -44,18 +55,18 @@ def preflight(root=None, scored=False, round_id=None):
         assert cell['setup_hash'] == fingerprint(frozen['setup'])
         trial = root / f'run/trial-{index:04}'
         config = json.loads((trial / 'config.json').read_text())
-        assert config['model'] == MODEL and config['tuning_setup'] == frozen['setup']
+        assert config['model'] == model and config['tuning_setup'] == frozen['setup']
         assert config['generation_ceiling'] == 300000
         assert json.loads((trial / 'exposure.json').read_text()) == cell
     dump(root / 'preflight.json', dict(passed=True, cells=len(cells), scored=scored,
          round=manifest['round'], historical_manifest=str(prior),
-         historical_models=models, historical_qwen4_cells=sum(c['model'] == MODEL for c in historical),
+         historical_models=models, historical_subject_cells=sum(c['model'] == model for c in historical),
          comparison='same family/level/replicate/seed allocation as historical selection',
-         candidate=3, setup_sha256=fingerprint(frozen['setup']), generation_ceiling=300000))
+         model=model, candidate=candidate, setup_sha256=fingerprint(frozen['setup']), generation_ceiling=300000))
     return frozen['setup']
 
 
-def finish(root=None, scored=False):
+def finish(root=None, scored=False, setups_before=None):
     root = ROOT if root is None else root
     manifest = json.loads((root / 'run/manifest.json').read_text())
     outcomes = json.loads((root / 'run/summary.json').read_text())['outcomes']
@@ -74,10 +85,14 @@ def finish(root=None, scored=False):
                 thinking_chars=0, requests=0, valid=False)
             records.append(dict(thinking, cell_id=cell['cell_id'], trial=str(attempt), status=status,
                                 zero_thinking=thinking['thinking_chars'] == 0))
-    passed = (len(outcomes) == len(manifest['cells']) and
+    unchanged = (pilot.SETUPS.read_bytes() == setups_before if setups_before is not None else
+                 fingerprint(json.loads(pilot.SETUPS.read_text())) == manifest['setups_sha256'])
+    passed = (unchanged and len(manifest['cells']) == (96 if scored else 32) and
+              len(outcomes) == len(manifest['cells']) and
               all(o in ('pass', 'model_failure') for o in outcomes) and
               all(r['status'] in ('pass', 'model_failure') and r['valid'] for r in records))
     dump(root / 'finished.json', dict(passed=passed, outcomes=outcomes, attempts=records,
+         setups_unchanged=unchanged,
          zero_thinking_cells=sorted({r['cell_id'] for r in records if r['zero_thinking']}),
          scored_started=scored))
     if not passed:
@@ -90,23 +105,28 @@ def main():
     modes.add_argument('--prepare-only', action='store_true')
     modes.add_argument('--prepared', action='store_true')
     parser.add_argument('--scored', action='store_true')
-    parser.add_argument('--subjects', nargs='+', default=[MODEL])
+    parser.add_argument('--model', choices=(MODEL, 'inkling-2-mini'), default=MODEL)
+    parser.add_argument('--subjects', nargs='+')
     parser.add_argument('--round', dest='round_id')
     parser.add_argument('--artifacts', type=Path)
     args = parser.parse_args()
-    if args.subjects != [MODEL]:
-        parser.error('only Qwen4 is authorized')
+    model = args.model
+    if args.subjects is not None and args.subjects != [model]:
+        parser.error('subjects must match the selected model')
+    if args.scored and model != MODEL:
+        parser.error('inkling is authorized for pilot only')
     if args.scored and (args.round_id != 'scored-20261202T1858' or args.artifacts is None):
         parser.error('scored requires --round scored-20261202T1858 and a new --artifacts directory')
     if not args.scored and (args.round_id is not None or args.artifacts is not None):
         parser.error('--round and --artifacts require --scored')
-    root = pilot.external(args.artifacts) if args.scored else ROOT
+    root = pilot.external(args.artifacts) if args.scored else (
+        ARTIFACTS / 'pilot-inkling-shim-20261215' if model == 'inkling-2-mini' else ROOT)
     phase = 'scored' if args.scored else 'pilot'
     original, argv = pilot.Pilot, sys.argv
-    command = ['comparison.pilot', '--subjects', MODEL, '--artifacts', str(root / 'run')]
+    command = ['comparison.pilot', '--subjects', model, '--artifacts', str(root / 'run')]
     if args.scored:
         command += ['--scored', '--round', args.round_id]
-    check = lambda: preflight(root, True, args.round_id) if args.scored else preflight()
+    check = lambda: preflight(root, args.scored, args.round_id, model)
     if args.prepare_only:
         root.mkdir()  # Never overwrite or restart evidence.
         sys.argv = command + ['--prepare-only']
@@ -118,17 +138,23 @@ def main():
         return
     if args.scored and not args.prepared:
         parser.error('scored execution requires --prepared after --prepare-only')
+    before = pilot.SETUPS.read_bytes()
     setup = check()
-    dump(root / 'started.json', dict(pid=os.getpid(), scored_started=args.scored))
-    signal.signal(signal.SIGTERM, lambda *_: sys.exit('Qwen4 runner terminated'))
+    candidate = json.loads(before)[model]['candidate']
+    think = setup['thinking']['request_overrides']['extra_body']['think']
+    num_ctx = setup['context']['context_length']
+    dump(root / 'started.json', dict(pid=os.getpid(), model=model, scored_started=args.scored))
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit('shim runner terminated'))
     shim = SmokeShim(root / 'shim')
+    shim.model = model
     thinking = []
     try:
-        shim.ensure_shim(3, setup, phase)
-        pilot.Pilot = thinking_pilot(original, shim.root / f'shim-3-{phase}.jsonl', root, thinking)
+        shim.ensure_shim(candidate, setup, phase)
+        pilot.Pilot = thinking_pilot(original, shim.root / f'shim-{candidate}-{phase}.jsonl',
+                                     root, thinking, think, num_ctx)
         sys.argv = command + ['--prepared']
         pilot.main()
-        finish(root, args.scored)
+        finish(root, args.scored, before)
     except BaseException as exc:
         dump(root / 'error.json', dict(error=f'{type(exc).__name__}: {exc}'))
         raise
