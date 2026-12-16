@@ -31,7 +31,7 @@ def build_manifest(options):
     axes['thinking'] = [
         {'request_overrides': {'extra_body': {'think': level}}}
         for level in ((False, True, 'low', 'medium', 'high', 'xhigh', 'max')
-                      if MODEL == 'inkling-2-mini'
+                      if MODEL in ('inkling-2-mini', 'qwen3.8-flash-next:125b-mlx')
                       else (False, 'low', 'high', 'xhigh'))]
     setups = tuning.candidates(axes)
     assert all(type(s['context']['context_length']) is int and
@@ -43,7 +43,8 @@ def build_manifest(options):
         # Raw probes construct HTTP JSON directly, unlike the OpenAI SDK.
         extra = wire.pop('extra_body', {})
         probes[tuning.fingerprint(setup)] = {**wire, **extra}
-    route = dict(hard_limit=None, options=axes, sources={
+    route = dict(require_thinking=MODEL == 'qwen3.8-flash-next:125b-mlx',
+                 hard_limit=None, options=axes, sources={
         axis: [dict(value=value, source=(str(Path(__file__).resolve()) if axis == 'thinking'
                                         else str(PRIOR))) for value in values]
         for axis, values in axes.items()}, probe_overrides=probes)
@@ -95,7 +96,8 @@ class ShimTuning(tuning.Tuning):
             str(level).lower() if isinstance(level, bool) else level,
             '--num-ctx', str(num_ctx),
             '--log', str(log)], cwd=tuning.REPO, stdout=self.output, stderr=subprocess.STDOUT)
-        for _ in range(100):
+        deadline = time.monotonic() + 180
+        while time.monotonic() < deadline:
             if self.process.poll() is not None:
                 raise RuntimeError('shim failed during startup')
             try:
@@ -112,13 +114,31 @@ class ShimTuning(tuning.Tuning):
             time.sleep(0.1)
         raise RuntimeError('shim did not become live')
 
+    def record_context(self, index, setup, phase):
+        with urlopen(UPSTREAM + '/api/ps', timeout=30) as response:
+            ps = json.load(response)
+        expected = setup.get('context', {}).get('context_length', NUM_CTX)
+        valid = any(m.get('model') in (MODEL, MODEL + ':latest') and
+                    m.get('context_length') == expected for m in ps['models'])
+        tuning.dump(self.root / f'ps-{index}-{phase}.json',
+                    dict(candidate=index, phase=phase, num_ctx=expected, passed=valid, **ps))
+        if not valid:
+            raise tuning.TestFault('resident num_ctx differs from candidate')
+
     def trial(self, model, index, cell, setup, route, completed, holdout=False):
-        self.ensure_shim(index, setup, 'holdout' if holdout else 'tasks')
-        return super().trial(model, index, cell, setup, route, completed, holdout)
+        phase = 'holdout' if holdout else 'tasks'
+        self.ensure_shim(index, setup, phase)
+        result = super().trial(model, index, cell, setup, route, completed, holdout)
+        if MODEL == 'qwen3.8-flash-next:125b-mlx':
+            self.record_context(index, setup, phase)
+        return result
 
     def speed(self, model, index, setup, route):
         self.ensure_shim(index, setup, 'speed')
-        return super().speed(model, index, setup, route)
+        result = super().speed(model, index, setup, route)
+        if MODEL == 'qwen3.8-flash-next:125b-mlx':
+            self.record_context(index, setup, 'speed')
+        return result
 
 
 def engagement(root, setups):
@@ -140,11 +160,14 @@ def engagement(root, setups):
 def main():
     global MODEL, ROOT, PRIOR
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--model', choices=(MODEL, 'inkling-2-mini'), default=MODEL)
+    parser.add_argument('--model', choices=(MODEL, 'inkling-2-mini', 'qwen3.8-flash-next:125b-mlx'), default=MODEL)
     args = parser.parse_args()
     MODEL = args.model
     if MODEL == 'inkling-2-mini':
         ROOT = BASE / 'tuning-inkling-shim-20261215'
+        PRIOR = BASE / 'tuning-20261130T033740-streamed-usage/manifest.json'
+    if MODEL == 'qwen3.8-flash-next:125b-mlx':
+        ROOT = BASE / 'tuning-flash-shim-20261216'
         PRIOR = BASE / 'tuning-20261130T033740-streamed-usage/manifest.json'
     BASE.mkdir(parents=True, exist_ok=True)
     lock = (BASE / 'step4.lock').open('a')
@@ -186,6 +209,11 @@ def main():
             context_ok = False
             reason = (reason or '') + '; api/ps: ' + str(exc)
         unchanged = before == (tuning.REPO / 'results/setups.json').read_bytes()
+        if MODEL == 'qwen3.8-flash-next:125b-mlx':
+            context_ok = context_ok and all(
+                (ROOT / f'ps-{index}-tasks.json').exists() and
+                json.loads((ROOT / f'ps-{index}-tasks.json').read_text())['passed']
+                for index in range(len(setups)))
         selected = controller.frozen.get(MODEL, {})
         passed = (reason is None and selected.get('status') == 'frozen' and
                   len(controller.trials) == len(setups) * 4 + 4 and

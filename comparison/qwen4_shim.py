@@ -191,6 +191,23 @@ class Handler(BaseHTTPRequestHandler):
                 log.write(json.dumps(record) + '\n')
 
 
+def unload_model(upstream, model):
+    """Drop resident context before accepting any context-pinned requests."""
+    request = Request(upstream.rstrip('/') + '/api/generate',
+                      data=json.dumps(dict(model=model, keep_alive=0)).encode(),
+                      headers={'Content-Type': 'application/json'})
+    with urlopen(request, timeout=120) as response:
+        json.load(response)
+    for _ in range(100):
+        with urlopen(upstream.rstrip('/') + '/api/ps', timeout=30) as response:
+            models = json.load(response)['models']
+        if not any(m.get('model', m.get('name')) in (model, model + ':latest')
+                   for m in models):
+            return
+        time.sleep(0.1)
+    raise RuntimeError('model still resident after unload: ' + model)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--model', default=MODEL)
@@ -203,6 +220,7 @@ def main():
     if args.num_ctx <= 0:
         parser.error('--num-ctx must be positive')
     args.log.parent.mkdir(parents=True, exist_ok=True)
+    unload_model(args.upstream, args.model)
     server: Any = ThreadingHTTPServer(('127.0.0.1', args.port), Handler)
     server.model = args.model
     server.think, server.num_ctx = args.think, args.num_ctx

@@ -15,6 +15,37 @@ from comparison.qwen4_shim import (
 
 
 class ShimTests(unittest.TestCase):
+    def test_startup_unloads_and_confirms_absence_before_serving(self):
+        from comparison import qwen4_shim as shim
+        from unittest.mock import MagicMock
+        events = []
+        resident = {'models': [{'model': MODEL, 'context_length': 262144}]}
+        responses = [dict(done=True), resident, {'models': []}]
+
+        def opened(request, **kwargs):
+            if isinstance(request, Request):
+                self.assertEqual(request.full_url, shim.UPSTREAM + '/api/generate')
+                assert isinstance(request.data, bytes)
+                self.assertEqual(json.loads(request.data), dict(model=MODEL, keep_alive=0))
+                events.append('unload')
+            else:
+                self.assertEqual(request, shim.UPSTREAM + '/api/ps')
+                events.append('ps')
+            response = MagicMock()
+            response.__enter__.return_value = io.StringIO(json.dumps(responses.pop(0)))
+            return response
+
+        def server(*args):
+            self.assertEqual(events, ['unload', 'ps', 'ps'])
+            return MagicMock()
+
+        with tempfile.TemporaryDirectory() as folder, patch('sys.argv', [
+                'shim', '--log', str(Path(folder) / 'requests.jsonl')]), patch.object(
+                shim, 'urlopen', side_effect=opened), patch.object(
+                shim.time, 'sleep'), patch.object(shim, 'ThreadingHTTPServer', side_effect=server):
+            shim.main()
+        self.assertEqual(responses, [])
+
     def test_request_and_tool_round_trip(self):
         call = {'id': 'call_abc', 'type': 'function',
                 'function': {'name': 'read', 'arguments': '{"path":"a"}'}}

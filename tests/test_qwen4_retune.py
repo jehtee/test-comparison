@@ -1,5 +1,8 @@
 """Lifecycle and evidence checks only; no subject inference."""
 import json
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import subprocess
+import threading
 from pathlib import Path
 import tempfile
 import unittest
@@ -10,6 +13,43 @@ from comparison import tuning
 
 
 class RetuneTests(unittest.TestCase):
+    def setUp(self):
+        class Upstream(BaseHTTPRequestHandler):
+            def do_POST(self):
+                self.rfile.read(int(self.headers['Content-Length']))
+                self.do_GET()
+
+            def do_GET(self):
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b'{"models": []}')
+
+            def log_message(self, format, *args):
+                pass
+
+        self.upstream = ThreadingHTTPServer(('127.0.0.1', 0), Upstream)
+        threading.Thread(target=self.upstream.serve_forever, daemon=True).start()
+        popen = subprocess.Popen
+
+        def launch(command, **kwargs):
+            return popen(command + ['--upstream',
+                f'http://127.0.0.1:{self.upstream.server_port}'], **kwargs)
+
+        self.launcher = patch.object(run.subprocess, 'Popen', side_effect=launch)
+        self.launcher.start()
+        self.addCleanup(self.upstream.server_close)
+        self.addCleanup(self.upstream.shutdown)
+        self.addCleanup(self.launcher.stop)
+
+    def test_flash_selection_keeps_false_as_baseline_only(self):
+        setups = [dict(thinking={'request_overrides': {'extra_body': {'think': value}}},
+                       sampling={}) for value in (False, True, 'high')]
+        rows = [dict(candidate=i, holdout=False, cell=cell, outcome='pass',
+                     tokens_per_second=speed)
+                for i, speed in enumerate((60, 40, 50)) for cell in tuning.CELLS]
+        self.assertEqual(tuning.select_candidate(rows, 3, setups), 0)
+        self.assertEqual(tuning.select_candidate(rows, 3, setups, require_thinking=True), 2)
+
     def test_existing_space_and_explicit_native_controls(self):
         axes = dict(context=[{'context_length': run.NUM_CTX}],
                     thinking=[{}], sampling=[{'request_overrides': {'temperature': 1}},

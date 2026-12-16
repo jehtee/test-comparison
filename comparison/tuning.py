@@ -59,6 +59,8 @@ def candidates(options):
     if set(options) != set(OPTION_ORDER) or any(not options[k] for k in OPTION_ORDER):
         raise TestFault('all five capability dimensions need discovered values')
     combinations = list(itertools.product(*(range(len(options[k])) for k in OPTION_ORDER)))
+    combinations = [combo for combo in combinations if not thinking_with_greedy(
+        {k: options[k][i] for k, i in zip(OPTION_ORDER, combo)})]
     selected, seen_values, seen_pairs = [], set(), set()
     def coverage(combo):
         values = set(enumerate(combo))
@@ -102,7 +104,7 @@ def thinking_with_greedy(setup):
     return bool(kwargs.get('enable_thinking') or thinking.get('reasoning_effort'))
 
 
-def select_candidate(trials, count, setups=None):
+def select_candidate(trials, count, setups=None, require_thinking=False):
     ranked = []
     for index in range(count):
         if setups is not None and thinking_with_greedy(setups[index]):
@@ -116,6 +118,8 @@ def select_candidate(trials, count, setups=None):
         if any(type(v) not in (int, float) or not math.isfinite(v) or v <= 0 for v in rates):
             raise TestFault('missing defensible candidate speed')
         speed = statistics.median(rates)
+        if require_thinking and setups is not None and setups[index]['thinking']['request_overrides']['extra_body']['think'] is False:
+            continue
         if speed >= 15:
             ranked.append((sum(r['outcome'] == 'pass' for r in rows), speed, -index))
     if not ranked:
@@ -778,7 +782,8 @@ class Tuning:
                 rows.extend(candidate_rows)
                 dump(self.root / 'trials.json', self.trials)
             try:
-                winner = select_candidate(rows, len(setups), setups)
+                winner = select_candidate(rows, len(setups), setups,
+                                          require_thinking=route.get('require_thinking', False))
             except TestFault as exc:
                 self.frozen[model] = {'status': 'inconclusive', 'reason': str(exc),
                                       'review': 'provisional; no sponsor adjudication supplied'}
