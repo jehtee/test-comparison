@@ -16,6 +16,7 @@ PRIOR = ARTIFACTS / 'resize1-repeat-pilot-20261130/manifest.json'
 SCORED_PRIORS = {
     MODEL: 'scored-qwen4-20261207T130652/manifest.json',
     'inkling-2-mini': 'scored-20261202T1858/manifest.json',
+    'qwen3.8-flash-next:125b-mlx': 'scored-20261202T1858/manifest.json',
 }
 
 
@@ -141,8 +142,6 @@ def main():
         parser.error('scored requires --round and a new --artifacts directory')
     if not args.scored and (args.round_id is not None or args.artifacts is not None):
         parser.error('--round and --artifacts require --scored')
-    if model == 'qwen3.8-flash-next:125b-mlx' and args.scored:
-        parser.error('flash is authorized for pilot only')
     root = pilot.external(args.artifacts) if args.scored else {
         'inkling-2-mini': ARTIFACTS / 'pilot-inkling-shim-20261215',
         'qwen3.8-flash-next:125b-mlx': ARTIFACTS / 'pilot-flash-shim-20261216',

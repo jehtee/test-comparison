@@ -21,7 +21,8 @@ def test_pilot_selection_matches_historical_allocation():
 
 @pytest.mark.parametrize('model,scored', [(subject.MODEL, False), (subject.MODEL, True),
                                         ('inkling-2-mini', False), ('inkling-2-mini', True),
-                                        ('qwen3.8-flash-next:125b-mlx', False)])
+                                        ('qwen3.8-flash-next:125b-mlx', False),
+                                        ('qwen3.8-flash-next:125b-mlx', True)])
 @pytest.mark.parametrize('fault,zero', [(False, False), (False, True), (True, False)])
 def test_lifecycle_and_final_gate(tmp_path, fault, zero, scored, model):
     root = tmp_path / {

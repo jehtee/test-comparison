@@ -60,6 +60,7 @@ What failed while building and running this test, why, and what works. Read this
 - **Scored resumes retain classified cells too.** The scored pilot entrypoint rejected any started journal; use its existing `--prepared` path with the controls classification-skip/reconcile pattern, preserving completed evidence and the latest retry attempt.
 - **Each stage draws seeds from its own base** (tuning, smoke, pilot, scored). A shared seed formula made the pilot repeat smoke instances.
 - **Don't mock `subprocess.run` on an imported shared module to suppress page rendering**: it also mocks real coding calibration and corrupts its evidence. Mock the renderer boundary, or render normally.
+- **CLI tests using scratch artifact paths must mock `pilot.external` when testing later argument gates.** Otherwise authorized-root isolation rejects the fixture before the intended `--prepared` guard (flash scored launch, 2026-12-16).
 - **`tuning.dump` does not create parent directories.** Smoke lifecycle fixtures must create the prior-run evidence directory before writing its manifest.
 - **Tuning writes `step4-status.md`; only an explicit freeze writes `results/setups.json`.** A retune that didn't freeze left the pilot on the old setups. A guard caught it.
 - **A change to shared runner behaviour updates or deletes the tests of the old behaviour in the same change.** The cell-end change left stale expectations and a timing-bound flake, so the full suite was red while the new path tests passed. The whole suite is green before any run.
