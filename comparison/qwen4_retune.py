@@ -118,7 +118,8 @@ class ShimTuning(tuning.Tuning):
         with urlopen(UPSTREAM + '/api/ps', timeout=30) as response:
             ps = json.load(response)
         expected = setup.get('context', {}).get('context_length', NUM_CTX)
-        valid = any(m.get('model') in (MODEL, MODEL + ':latest') and
+        model = getattr(self, 'model', MODEL)
+        valid = any(m.get('model') in (model, model + ':latest') and
                     m.get('context_length') == expected for m in ps['models'])
         tuning.dump(self.root / f'ps-{index}-{phase}.json',
                     dict(candidate=index, phase=phase, num_ctx=expected, passed=valid, **ps))

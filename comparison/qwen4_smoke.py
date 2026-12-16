@@ -72,10 +72,13 @@ def write_report(path, root, cells, thinking, unchanged, error=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--model', choices=(MODEL, 'inkling-2-mini'), default=MODEL)
+    parser.add_argument('--model', choices=(MODEL, 'inkling-2-mini',
+                                           'qwen3.8-flash-next:125b-mlx'), default=MODEL)
     args = parser.parse_args()
     model = args.model
     root = ARTIFACTS / 'smoke-inkling-shim-20261215' if model == 'inkling-2-mini' else ROOT
+    if model == 'qwen3.8-flash-next:125b-mlx':
+        root = ARTIFACTS / 'smoke-flash-shim-20261216'
     root.mkdir()  # Never overwrite evidence or automatically retry a run.
     dump(root / 'started.json', dict(pid=os.getpid(), model=model, pilot_started=False))
     signal.signal(signal.SIGTERM, lambda *_: sys.exit('smoke terminated'))
@@ -102,6 +105,7 @@ def main():
         sys.argv = ['comparison.pilot', '--smoke', '--smoke-models', model,
                     '--artifacts', str(root / 'run')]
         pilot.main()
+        shim.record_context(3, setup, 'smoke')
         manifest = json.loads((root / 'run/manifest.json').read_text())
         prior = json.loads((ARTIFACTS / 'smoke-qwen4-20261207/manifest.json').read_text())
         identity = lambda c: (c['family'], c['level'], c['replicate'], c['seed'])
@@ -119,7 +123,7 @@ def main():
                   and unchanged)
         dump(root / 'finished.json', dict(passed=passed, outcomes=outcomes,
              classifications=classifications, thinking=thinking, setups_unchanged=unchanged,
-             pilot_started=False))
+             context_verified=True, pilot_started=False))
         if not passed:
             raise RuntimeError('smoke gate failed; inspect retained classifications and thinking')
     except BaseException as exc:

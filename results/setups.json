@@ -83,16 +83,24 @@
     ]
   },
   "qwen3.8-flash-next:125b-mlx": {
+    "route": {"base_url": "http://127.0.0.1:18084/v1", "upstream": "http://192.168.40.110:8080/api/chat", "shim": "comparison.qwen4_shim", "num_ctx": 87772, "default_think": "xhigh", "verification": "results/sponsor-ruling-flash-shim-retune-20261216.md"},
     "setup": {
       "context": {"context_length": 87772},
-      "thinking": {"request_overrides": {"reasoning_effort": "medium"}},
+      "thinking": {"request_overrides": {"extra_body": {"think": "xhigh"}}},
       "sampling": {"request_overrides": {"temperature": 1.0, "top_p": 0.95, "presence_penalty": 0.0, "extra_body": {"top_k": 20, "min_p": 0.0, "repeat_penalty": 1.0}}},
       "session": {}, "subagents": {}
     },
-    "status": "inconclusive",
+    "status": "frozen",
     "tokens_per_second": 35.50116495415367,
-    "tuning_run_id": "tuning-20261130T033740-streamed-usage",
-    "candidate": 2
+    "tuning_run_id": "tuning-flash-shim-20261216",
+    "candidate": 5,
+    "evidence": "/Users/sherlock/.hermes/artifacts/test-comparison/tuning-flash-shim-20261216/finished.json",
+    "holdouts": [
+      "/Users/sherlock/.hermes/artifacts/test-comparison/tuning-flash-shim-20261216/subject-0/holdout-5-planning-small",
+      "/Users/sherlock/.hermes/artifacts/test-comparison/tuning-flash-shim-20261216/subject-0/holdout-5-planning-large",
+      "/Users/sherlock/.hermes/artifacts/test-comparison/tuning-flash-shim-20261216/subject-0/holdout-5-coding-small",
+      "/Users/sherlock/.hermes/artifacts/test-comparison/tuning-flash-shim-20261216/subject-0/holdout-5-coding-large"
+    ]
   },
   "qwen4:35b-a3b-nvfp4": {
     "route": {"base_url": "http://127.0.0.1:18084/v1", "upstream": "http://192.168.40.110:8080/api/chat", "shim": "comparison.qwen4_shim", "num_ctx": 65536, "default_think": "xhigh", "control": "request_overrides.extra_body.think (boolean or level); overrides reasoning_effort", "verification": "results/sponsor-ruling-qwen4-retune-20261208.md", "retuning": "candidate 3 frozen; shim smoke pending"},
