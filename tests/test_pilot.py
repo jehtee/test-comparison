@@ -25,6 +25,7 @@ class PilotTests(unittest.TestCase):
             self.assertEqual(set(row['setup']), {'context', 'thinking', 'sampling', 'session', 'subagents'})
             self.assertEqual(row['tuning_run_id'],
                              'tuning-qwen4-shim-20261208' if model == 'qwen4:35b-a3b-nvfp4' else
+                             'tuning-inkling-shim-20261215' if model == 'inkling-2-mini' else
                              'retune-no-greedy-thinking-20261130T1714' if model in retuned
                              else 'tuning-20261130T033740-streamed-usage')
 

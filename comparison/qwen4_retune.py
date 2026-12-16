@@ -91,7 +91,7 @@ class ShimTuning(tuning.Tuning):
         log = self.root / f'shim-{index}-{phase}.jsonl'
         self.output = (self.root / f'shim-{index}-{phase}.log').open('a')
         self.process = subprocess.Popen([
-            sys.executable, '-m', 'comparison.qwen4_shim', '--model', MODEL, '--think',
+            sys.executable, '-m', 'comparison.qwen4_shim', '--model', getattr(self, 'model', MODEL), '--think',
             str(level).lower() if isinstance(level, bool) else level,
             '--num-ctx', str(num_ctx),
             '--log', str(log)], cwd=tuning.REPO, stdout=self.output, stderr=subprocess.STDOUT)
