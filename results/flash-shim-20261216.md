@@ -1,15 +1,13 @@
 # Flash shim route — 2026-12-16
 
-Status: prepared for detached execution; no route pass claimed yet.
+Status: cold-load retry prepared for detached execution; no pass claimed.
 
-Owner decision, second model, step 1 only: qwen3.8-flash-next:125b-mlx through the existing comparison.qwen4_shim, --think true, --num-ctx 65536. No retune.
+Owner decision, second model, step 1 retry. The existing inkling-shim-20261215/run.py now accepts --unload-before-job: after the same acceptance probes and identity preflight, it sends model=qwen3.8-flash-next:125b-mlx, keep_alive=0 to Ollama /api/generate, saves /api/ps as ps-unloaded.json and requires flash to be absent before the real Hermes job.
 
-The existing inkling route proof and verifier were parameterized in place with --model and --root. The proof first checks native acceptance of false, true, low, medium, high, xhigh and max; acceptance is not thinking-engagement evidence. It then runs one real Hermes job via bin/hermes-runtime comparison.runtime. It rejects an occupied shim port and terminates/waits for its own shim at exit.
+Everything else is unchanged: comparison.qwen4_shim, think=true, num_ctx=65536, the same job and verify.py. No retune or installation on Adlerbot.
 
-Artifacts: /Users/sherlock/.hermes/artifacts/test-comparison/flash-shim-20261216
-Driver: finish.py in that directory. Reused proof: ../inkling-shim-20261215/run.py and verify.py.
-PID file: /Users/sherlock/.hermes/artifacts/test-comparison/runner.pid
+Driver: /Users/sherlock/.hermes/artifacts/test-comparison/flash-shim-20261216/finish.py
+Retry artifacts: /Users/sherlock/.hermes/artifacts/test-comparison/flash-shim-20261216/retry-cold
+PID: /Users/sherlock/.hermes/artifacts/test-comparison/runner.pid
 
-The driver will record accepted values, real-job thinking characters, successful bench_read/bench_write calls, exact call-ID round trips, exact JSON check, /api/ps context, inferctl before/after and unchanged setups. It will replace this pending report and commit the verified result without pushing. Failures remain in failure.txt and finished.json; they are not reported as passes.
-
-Prelaunch verification: 4 shim regression tests passed, including flash streaming/non-streaming and unchanged unrelated routing. git diff --check passed. No frozen setup was edited. All test artifacts and code remain local; only serving/controller API requests go to Adlerbot.
+The previous resident-context evidence stays in the parent artifact directory. The driver will replace this report with the verified outcome and commit it without pushing. It requires unloaded evidence, the unchanged verifier's thinking/tools/call-ID/exact-check/context gates, and byte-for-byte unchanged results/setups.json. A cold-load context of 262144 is reported as "MLX runner ignores num_ctx", without a workaround.
