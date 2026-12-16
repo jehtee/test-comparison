@@ -18,7 +18,7 @@ def test_smoke_lifecycle_and_per_cell_gate(model, think):
         base = Path(directory)
         root = base / 'smoke-inkling-shim-20261215' if model == 'inkling-2-mini' else base / 'smoke'
         if model == 'qwen3.8-flash-next:125b-mlx':
-            root = base / 'smoke-flash-shim-20261216'
+            root = base / 'smoke-flash-shim-20261216b'
         setups = json.loads(smoke.pilot.SETUPS.read_text())
         num_ctx = setups[model]['setup']['context']['context_length']
         setup_path = base / 'setups.json'

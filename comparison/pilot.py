@@ -8,6 +8,9 @@ import argparse
 import fcntl
 import json
 from pathlib import Path
+from urllib.request import Request, urlopen
+
+from comparison.qwen4_shim import UPSTREAM, unload_model
 
 from comparison import coding, planning
 from comparison.gates import controller, telemetry
@@ -46,6 +49,35 @@ def selection(round_id, setups, smoke=False, smoke_models=('TensorFold/Laguna-S-
             raise TestFault('empty or unknown pilot cell selection: ' + repr(sorted(requested - available)))
         cells = [c for c in cells if f"{c['model']}:{c['family']}{c['level']}" in requested]
     return cells
+
+
+def load(root, engine, model, setup):
+    controller(root, 'load', 'switch', '--engine', engine, model)
+    expected = setup.get('context', {}).get('context_length')
+    if engine != 'ollama' or expected is None:
+        return
+
+    def resident():
+        with urlopen(UPSTREAM + '/api/ps', timeout=30) as response:
+            return json.load(response)
+
+    def matches(ps):
+        return any(m.get('model', m.get('name')) in (model, model + ':latest') and
+                   m.get('context_length') == expected for m in ps['models'])
+
+    ps = resident()
+    if not matches(ps):
+        unload_model(UPSTREAM, model)
+        request = Request(UPSTREAM + '/api/generate',
+                          data=json.dumps(dict(model=model, stream=False, keep_alive=-1,
+                                               options=dict(num_ctx=expected))).encode(),
+                          headers={'Content-Type': 'application/json'})
+        with urlopen(request, timeout=900) as response:
+            json.load(response)
+    ps = resident()
+    dump(root / 'ps-loaded.json', ps)
+    if not matches(ps):
+        raise TestFault('resident num_ctx differs from frozen setup')
 
 
 def prepare(root, cell, setup):
@@ -195,7 +227,7 @@ class Pilot(Tuning):
                 self.runner.transition(attempt, 'loading')
                 self.publish()
                 engine = 'ollama' if model in ('inkling-2-mini', 'qwen3.8-flash-next:125b-mlx', 'qwen4:35b-a3b-nvfp4') else 'mlx'
-                controller(root, 'load', 'switch', '--engine', engine, model)
+                load(root, engine, model, config['tuning_setup'])
                 before = telemetry(root, 'identity-before', model)
                 if before['engine'] != engine:
                     raise TestFault('unexpected served engine')

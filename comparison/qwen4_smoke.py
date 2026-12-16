@@ -78,7 +78,7 @@ def main():
     model = args.model
     root = ARTIFACTS / 'smoke-inkling-shim-20261215' if model == 'inkling-2-mini' else ROOT
     if model == 'qwen3.8-flash-next:125b-mlx':
-        root = ARTIFACTS / 'smoke-flash-shim-20261216'
+        root = ARTIFACTS / 'smoke-flash-shim-20261216b'
     root.mkdir()  # Never overwrite evidence or automatically retry a run.
     dump(root / 'started.json', dict(pid=os.getpid(), model=model, pilot_started=False))
     signal.signal(signal.SIGTERM, lambda *_: sys.exit('smoke terminated'))

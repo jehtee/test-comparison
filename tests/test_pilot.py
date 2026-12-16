@@ -15,6 +15,44 @@ class PilotTests(unittest.TestCase):
     def setUp(self):
         self.setups = json.loads(SETUPS.read_text())
 
+    def test_load_pins_and_verifies_frozen_ollama_context(self):
+        import io
+        from comparison import pilot
+        from comparison.isolation import TestFault
+
+        model = 'qwen3.8-flash-next:125b-mlx'
+        setup = self.setups[model]['setup']
+        def ps(context):
+            return {'models': [{'model': model, 'context_length': context}]}
+
+        for initial, final in ((262144, 87772), (87772, 87772), (262144, 262144)):
+            with self.subTest(initial=initial, final=final), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                events = []
+                responses = [ps(initial)] + ([{}] if initial != 87772 else []) + [ps(final)]
+                def open_request(request, **kwargs):
+                    events.append(request)
+                    return io.StringIO(json.dumps(responses.pop(0)))
+                with patch.object(pilot, 'controller', side_effect=lambda *a: events.append('switch')), \
+                        patch.object(pilot, 'unload_model', side_effect=lambda *a: events.append('unload')), \
+                        patch.object(pilot, 'urlopen', side_effect=open_request):
+                    if final != 87772:
+                        with self.assertRaisesRegex(TestFault, 'frozen setup'):
+                            pilot.load(root, 'ollama', model, setup)
+                    else:
+                        pilot.load(root, 'ollama', model, setup)
+                self.assertEqual(events[0], 'switch')
+                self.assertEqual(events[1], pilot.UPSTREAM + '/api/ps')
+                self.assertEqual(json.loads((root / 'ps-loaded.json').read_text()), ps(final))
+                if initial != 87772:
+                    self.assertEqual(events[2], 'unload')
+                    self.assertEqual(events[3].full_url, pilot.UPSTREAM + '/api/generate')
+                    self.assertEqual(json.loads(events[3].data), dict(model=model, stream=False,
+                        keep_alive=-1, options={'num_ctx': 87772}))
+                else:
+                    self.assertNotIn('unload', events)
+                self.assertFalse(responses)
+
     def test_reviewed_setups(self):
         self.assertEqual(set(self.setups), set(ELIGIBLE) | {'qwen4:35b-a3b-nvfp4'})
         self.assertEqual(sum(v['status'] == 'inconclusive' for v in self.setups.values()), 2)
