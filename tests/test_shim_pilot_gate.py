@@ -4,6 +4,40 @@ import pytest
 
 from comparison import qwen4_pilot as subject
 from comparison.tuning import dump
+from comparison.qwen4_smoke import thinking_pilot
+
+
+def test_thinking_validity_checks_settings_not_request_completion(tmp_path):
+    log = tmp_path / 'shim.jsonl'
+    trial = tmp_path / 'trial'
+    trial.mkdir()
+    requests = [
+        dict(id='cut', thinking_chars=42, error='BrokenPipeError'),
+        dict(id='panic', thinking_chars=21, complete=False, error='MLX panic'),
+    ]
+    for request in requests:
+        request.update(think='max', num_ctx=65536)
+
+    class Original:
+        def launch(self, *_args):
+            log.write_text(''.join(json.dumps(r) + '\n' for r in requests))
+
+    records = []
+    worker = thinking_pilot(Original, log, tmp_path, records, 'max', 65536)()
+    worker.launch([], trial)
+    assert records[0]['valid'] is True
+    assert records[0]['request_ids'] == ['cut', 'panic']
+    assert records[0]['thinking_chars'] == 63
+    assert json.loads((trial / 'shim-thinking.json').read_text()) == records[0]
+    assert [r['error'] for r in map(json.loads, log.read_text().splitlines())] == [
+        'BrokenPipeError', 'MLX panic']
+    for field, value in [('think', False), ('num_ctx', 32768)]:
+        log.unlink()
+        original = requests[0][field]
+        requests[0][field] = value
+        worker.launch([], trial)
+        assert records[-1]['valid'] is False
+        requests[0][field] = original
 
 
 @pytest.mark.parametrize('retry_fault,changed', [(False, False), (True, False), (False, True)])

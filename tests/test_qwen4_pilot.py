@@ -20,7 +20,7 @@ def test_pilot_selection_matches_historical_allocation():
 
 
 @pytest.mark.parametrize('model,scored', [(subject.MODEL, False), (subject.MODEL, True),
-                                        ('inkling-2-mini', False)])
+                                        ('inkling-2-mini', False), ('inkling-2-mini', True)])
 @pytest.mark.parametrize('fault,zero', [(False, False), (False, True), (True, False)])
 def test_lifecycle_and_final_gate(tmp_path, fault, zero, scored, model):
     root = tmp_path / ('pilot-inkling-shim-20261215' if model == 'inkling-2-mini' else 'pilot')
@@ -34,7 +34,7 @@ def test_lifecycle_and_final_gate(tmp_path, fault, zero, scored, model):
     candidate = frozen['candidate']
     think = frozen['setup']['thinking']['request_overrides']['extra_body']['think']
     if scored:
-        argv += ['--scored', '--subjects', subject.MODEL, '--round', 'scored-20261202T1858',
+        argv += ['--scored', '--subjects', model, '--round', 'scored-20261202T1858',
                  '--artifacts', str(root), '--prepared']
     cells = [dict(cell_id=f'cell-{i}') for i in range(count)]
     dump(run / 'manifest.json', dict(cells=cells))

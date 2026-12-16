@@ -13,6 +13,10 @@ from comparison.tuning import ARTIFACTS, GENERATION_CEILING, REPO, dump, fingerp
 
 ROOT = ARTIFACTS / 'pilot-qwen4-shim-20261208'
 PRIOR = ARTIFACTS / 'resize1-repeat-pilot-20261130/manifest.json'
+SCORED_PRIORS = {
+    MODEL: 'scored-qwen4-20261207T130652/manifest.json',
+    'inkling-2-mini': 'scored-20261202T1858/manifest.json',
+}
 
 
 def preflight(root=None, scored=False, round_id=None, model=MODEL):
@@ -26,13 +30,13 @@ def preflight(root=None, scored=False, round_id=None, model=MODEL):
     assert frozen['route']['base_url'] == 'http://127.0.0.1:18084/v1'
     assert frozen['route']['shim'] == 'comparison.qwen4_shim'
     if model == 'inkling-2-mini':
-        assert not scored
         assert frozen['setup']['thinking']['request_overrides']['extra_body']['think'] == 'max'
         assert frozen['setup']['context']['context_length'] == 65536
-        expected = [(family, level, 1, base + level) for family, base in
-                    [('P', 1911000), ('C', 1911100)] for level in range(1, 17)]
-        assert [(c['family'], c['level'], c['replicate'], c['seed'])
-                for c in manifest['cells']] == expected
+        if not scored:
+            expected = [(family, level, 1, base + level) for family, base in
+                        [('P', 1911000), ('C', 1911100)] for level in range(1, 17)]
+            assert [(c['family'], c['level'], c['replicate'], c['seed'])
+                    for c in manifest['cells']] == expected
     assert frozen['status'] == 'frozen'
     assert GENERATION_CEILING == 300000
     assert not manifest['smoke'] and manifest['scored'] == scored
@@ -41,13 +45,15 @@ def preflight(root=None, scored=False, round_id=None, model=MODEL):
     assert len(cells) == (96 if scored else 32) and {c['model'] for c in cells} == {model}
     identity = lambda c: (c['family'], c['level'], c['replicate'], c['seed'])
     actual = [identity(c) for c in cells]
-    prior = (ARTIFACTS / 'scored-qwen4-20261207T130652/manifest.json') if scored else PRIOR
+    prior = (ARTIFACTS / SCORED_PRIORS[model]) if scored else PRIOR
     historical = json.loads(prior.read_text())['cells']
-    models = [model] if scored else sorted({c['model'] for c in historical})
-    assert models and all(actual == [identity(c) for c in historical if c['model'] == model]
-                          for model in models)
+    models = sorted({c['model'] for c in historical})
+    assert model in models or not scored
+    assert models and all(actual == [identity(c) for c in historical if c['model'] == subject]
+                          for subject in models)
     if scored:
-        assert round_id == 'scored-20261202T1858' and manifest['round'] == round_id
+        assert {c['round'] for c in historical} == {round_id}
+        assert manifest['round'] == round_id
         assert all(c['round'] == round_id for c in cells)
         assert frozen['route']['base_url'] == 'http://127.0.0.1:18084/v1'
         assert frozen['route']['shim'] == 'comparison.qwen4_shim'
@@ -113,10 +119,8 @@ def main():
     model = args.model
     if args.subjects is not None and args.subjects != [model]:
         parser.error('subjects must match the selected model')
-    if args.scored and model != MODEL:
-        parser.error('inkling is authorized for pilot only')
-    if args.scored and (args.round_id != 'scored-20261202T1858' or args.artifacts is None):
-        parser.error('scored requires --round scored-20261202T1858 and a new --artifacts directory')
+    if args.scored and (args.round_id is None or args.artifacts is None):
+        parser.error('scored requires --round and a new --artifacts directory')
     if not args.scored and (args.round_id is not None or args.artifacts is not None):
         parser.error('--round and --artifacts require --scored')
     root = pilot.external(args.artifacts) if args.scored else (

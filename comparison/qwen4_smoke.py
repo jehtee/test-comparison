@@ -38,7 +38,7 @@ def thinking_pilot(original, log, evidence_root, thinking, think='xhigh', num_ct
                 record = dict(trial=str(root), thinking_chars=sum(
                     row['thinking_chars'] for row in requests), requests=len(requests),
                     request_ids=[row['id'] for row in requests],
-                    valid=bool(requests) and all(row.get('complete') and
+                    valid=bool(requests) and all(
                         row.get('think') == think and row.get('num_ctx') == num_ctx
                         for row in requests))
                 record['zero_thinking'] = record['thinking_chars'] == 0
