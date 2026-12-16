@@ -23,7 +23,11 @@ def preflight(root=None, scored=False, round_id=None, model=MODEL):
     root = ROOT if root is None else root
     manifest = json.loads((root / 'run/manifest.json').read_text())
     setups = json.loads(pilot.SETUPS.read_text())
-    commit, candidate = ('cb66810', 6) if model == 'inkling-2-mini' else ('e365369', 3)
+    commit, candidate = {
+        MODEL: ('e365369', 3),
+        'inkling-2-mini': ('cb66810', 6),
+        'qwen3.8-flash-next:125b-mlx': ('7739fff', 5),
+    }[model]
     frozen = json.loads(subprocess.check_output(
         ['git', 'show', f'{commit}:results/setups.json'], cwd=REPO))[model]
     assert setups[model] == frozen and frozen['candidate'] == candidate
@@ -32,11 +36,14 @@ def preflight(root=None, scored=False, round_id=None, model=MODEL):
     if model == 'inkling-2-mini':
         assert frozen['setup']['thinking']['request_overrides']['extra_body']['think'] == 'max'
         assert frozen['setup']['context']['context_length'] == 65536
-        if not scored:
-            expected = [(family, level, 1, base + level) for family, base in
-                        [('P', 1911000), ('C', 1911100)] for level in range(1, 17)]
-            assert [(c['family'], c['level'], c['replicate'], c['seed'])
-                    for c in manifest['cells']] == expected
+    if model == 'qwen3.8-flash-next:125b-mlx':
+        assert frozen['setup']['thinking']['request_overrides']['extra_body']['think'] == 'xhigh'
+        assert frozen['setup']['context']['context_length'] == 87772
+    if not scored:
+        expected = [(family, level, 1, base + level) for family, base in
+                    [('P', 1911000), ('C', 1911100)] for level in range(1, 17)]
+        assert [(c['family'], c['level'], c['replicate'], c['seed'])
+                for c in manifest['cells']] == expected
     assert frozen['status'] == 'frozen'
     assert GENERATION_CEILING == 300000
     assert not manifest['smoke'] and manifest['scored'] == scored
@@ -77,6 +84,7 @@ def finish(root=None, scored=False, setups_before=None):
     manifest = json.loads((root / 'run/manifest.json').read_text())
     outcomes = json.loads((root / 'run/summary.json').read_text())['outcomes']
     records = []
+    setups = json.loads(setups_before if setups_before is not None else pilot.SETUPS.read_bytes())
     for index, cell in enumerate(manifest['cells']):
         trial = root / f'run/trial-{index:04}'
         attempts = [trial]
@@ -89,15 +97,24 @@ def finish(root=None, scored=False, setups_before=None):
             evidence = attempt / 'shim-thinking.json'
             thinking = json.loads(evidence.read_text()) if evidence.exists() else dict(
                 thinking_chars=0, requests=0, valid=False)
+            loaded = attempt / 'ps-loaded.json'
+            ps = json.loads(loaded.read_text()) if loaded.exists() else dict(models=[])
+            context_verified = any(
+                m.get('model', m.get('name')) in (cell['model'], cell['model'] + ':latest') and
+                m.get('context_length') == setups[cell['model']]['setup']['context']['context_length']
+                for m in ps['models'])
             records.append(dict(thinking, cell_id=cell['cell_id'], trial=str(attempt), status=status,
+                                context_verified=context_verified,
                                 zero_thinking=thinking['thinking_chars'] == 0))
     unchanged = (pilot.SETUPS.read_bytes() == setups_before if setups_before is not None else
                  fingerprint(json.loads(pilot.SETUPS.read_text())) == manifest['setups_sha256'])
     passed = (unchanged and len(manifest['cells']) == (96 if scored else 32) and
               len(outcomes) == len(manifest['cells']) and
               all(o in ('pass', 'model_failure') for o in outcomes) and
-              all(r['status'] in ('pass', 'model_failure') and r['valid'] for r in records))
+              all(r['status'] in ('pass', 'model_failure') and r['valid'] and
+                  r['context_verified'] for r in records))
     dump(root / 'finished.json', dict(passed=passed, outcomes=outcomes, attempts=records,
+         context_verified=all(r['context_verified'] for r in records),
          setups_unchanged=unchanged,
          zero_thinking_cells=sorted({r['cell_id'] for r in records if r['zero_thinking']}),
          scored_started=scored))
@@ -111,7 +128,8 @@ def main():
     modes.add_argument('--prepare-only', action='store_true')
     modes.add_argument('--prepared', action='store_true')
     parser.add_argument('--scored', action='store_true')
-    parser.add_argument('--model', choices=(MODEL, 'inkling-2-mini'), default=MODEL)
+    parser.add_argument('--model', choices=(MODEL, 'inkling-2-mini',
+                                           'qwen3.8-flash-next:125b-mlx'), default=MODEL)
     parser.add_argument('--subjects', nargs='+')
     parser.add_argument('--round', dest='round_id')
     parser.add_argument('--artifacts', type=Path)
@@ -123,8 +141,12 @@ def main():
         parser.error('scored requires --round and a new --artifacts directory')
     if not args.scored and (args.round_id is not None or args.artifacts is not None):
         parser.error('--round and --artifacts require --scored')
-    root = pilot.external(args.artifacts) if args.scored else (
-        ARTIFACTS / 'pilot-inkling-shim-20261215' if model == 'inkling-2-mini' else ROOT)
+    if model == 'qwen3.8-flash-next:125b-mlx' and args.scored:
+        parser.error('flash is authorized for pilot only')
+    root = pilot.external(args.artifacts) if args.scored else {
+        'inkling-2-mini': ARTIFACTS / 'pilot-inkling-shim-20261215',
+        'qwen3.8-flash-next:125b-mlx': ARTIFACTS / 'pilot-flash-shim-20261216',
+    }.get(model, ROOT)
     phase = 'scored' if args.scored else 'pilot'
     original, argv = pilot.Pilot, sys.argv
     command = ['comparison.pilot', '--subjects', model, '--artifacts', str(root / 'run')]

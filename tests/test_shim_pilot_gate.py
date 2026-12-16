@@ -43,11 +43,11 @@ def test_thinking_validity_checks_settings_not_request_completion(tmp_path):
 @pytest.mark.parametrize('retry_fault,changed', [(False, False), (True, False), (False, True)])
 def test_gate_checks_retained_retry_and_setup_bytes(tmp_path, retry_fault, changed):
     setups = tmp_path / 'setups.json'
-    setups.write_bytes(b'{}\n')
+    dump(setups, {'subject': {'setup': {'context': {'context_length': 65536}}}})
     before = setups.read_bytes()
     run = tmp_path / 'run'
     run.mkdir()
-    cells = [dict(cell_id=str(i)) for i in range(32)]
+    cells = [dict(cell_id=str(i), model='subject') for i in range(32)]
     dump(run / 'manifest.json', dict(cells=cells))
     dump(run / 'summary.json', dict(outcomes=['pass'] * 32))
     for index in range(32):
@@ -59,6 +59,8 @@ def test_gate_checks_retained_retry_and_setup_bytes(tmp_path, retry_fault, chang
     retry.mkdir()
     dump(retry / 'classification.json', dict(status='test_fault' if retry_fault else 'pass'))
     dump(retry / 'shim-thinking.json', dict(thinking_chars=0, requests=1, valid=True))
+    for trial in run.glob('trial-*'):
+        dump(trial / 'ps-loaded.json', dict(models=[dict(model='subject', context_length=65536)]))
     if changed:
         setups.write_bytes(b'{}\n\n')
     from unittest.mock import patch

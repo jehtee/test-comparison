@@ -20,10 +20,14 @@ def test_pilot_selection_matches_historical_allocation():
 
 
 @pytest.mark.parametrize('model,scored', [(subject.MODEL, False), (subject.MODEL, True),
-                                        ('inkling-2-mini', False), ('inkling-2-mini', True)])
+                                        ('inkling-2-mini', False), ('inkling-2-mini', True),
+                                        ('qwen3.8-flash-next:125b-mlx', False)])
 @pytest.mark.parametrize('fault,zero', [(False, False), (False, True), (True, False)])
 def test_lifecycle_and_final_gate(tmp_path, fault, zero, scored, model):
-    root = tmp_path / ('pilot-inkling-shim-20261215' if model == 'inkling-2-mini' else 'pilot')
+    root = tmp_path / {
+        'inkling-2-mini': 'pilot-inkling-shim-20261215',
+        'qwen3.8-flash-next:125b-mlx': 'pilot-flash-shim-20261216',
+    }.get(model, 'pilot')
     root.mkdir()
     run = root / 'run'
     run.mkdir()
@@ -36,7 +40,8 @@ def test_lifecycle_and_final_gate(tmp_path, fault, zero, scored, model):
     if scored:
         argv += ['--scored', '--subjects', model, '--round', 'scored-20261202T1858',
                  '--artifacts', str(root), '--prepared']
-    cells = [dict(cell_id=f'cell-{i}') for i in range(count)]
+    num_ctx = frozen['setup']['context']['context_length']
+    cells = [dict(cell_id=f'cell-{i}', model=model) for i in range(count)]
     dump(run / 'manifest.json', dict(cells=cells))
     stopped = []
 
@@ -47,7 +52,7 @@ def test_lifecycle_and_final_gate(tmp_path, fault, zero, scored, model):
     def launch(self, command, trial, *_args, **_kwargs):
         with (root / f'shim/shim-{candidate}-{phase}.jsonl').open('a') as log:
             log.write(json.dumps(dict(id=str(trial), thinking_chars=0 if zero else 42,
-                                     complete=True, think=think, num_ctx=65536)) + '\n')
+                                     complete=True, think=think, num_ctx=num_ctx)) + '\n')
 
     def cli():
         assert subject.sys.argv[1:3] == ['--subjects', model]
@@ -60,6 +65,7 @@ def test_lifecycle_and_final_gate(tmp_path, fault, zero, scored, model):
         for index in range(count):
             trial = run / f'trial-{index:04}'
             trial.mkdir()
+            dump(trial / 'ps-loaded.json', dict(models=[dict(model=model, context_length=num_ctx)]))
             worker.launch([], trial)
             status = 'test_fault' if fault and index == 0 else 'pass'
             outcomes.append(status)
