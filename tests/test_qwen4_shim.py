@@ -44,7 +44,8 @@ class ShimTests(unittest.TestCase):
     def test_route_finish_usage(self):
         runtime = {'base_url': 'original', 'provider': 'unchanged'}
         self.assertEqual(route(runtime, 'inkling-2-mini'), dict(runtime, base_url=BASE_URL))
-        self.assertIs(route(runtime, 'qwen3.8-flash-next:125b-mlx'), runtime)
+        self.assertEqual(route(runtime, 'qwen3.8-flash-next:125b-mlx'), dict(runtime, base_url=BASE_URL))
+        self.assertIs(route(runtime, 'other'), runtime)
         self.assertEqual(route(runtime, MODEL), dict(runtime, base_url=BASE_URL))
         self.assertEqual(usage({'prompt_eval_count': 3, 'eval_count': 4}),
                          dict(prompt_tokens=3, completion_tokens=4, total_tokens=7))
@@ -73,7 +74,9 @@ class ShimTests(unittest.TestCase):
                 prompt_eval_count=3, eval_count=4)
             try:
                 for model, stream in ((MODEL, False), (MODEL, True),
-                                      ('inkling-2-mini', False), ('inkling-2-mini', True)):
+                                      ('inkling-2-mini', False), ('inkling-2-mini', True),
+                                      ('qwen3.8-flash-next:125b-mlx', False),
+                                      ('qwen3.8-flash-next:125b-mlx', True)):
                     server.model = model
                     wire = json.dumps(raw).encode() + (b'\n' if stream else b'')
                     with patch('comparison.qwen4_shim.urlopen', return_value=io.BytesIO(wire)) as upstream:
@@ -100,5 +103,5 @@ class ShimTests(unittest.TestCase):
                 server.server_close()
                 worker.join()
             records = [json.loads(line) for line in server.log_path.read_text().splitlines()]
-            self.assertEqual([r['thinking_chars'] for r in records], [6, 6, 6, 6])
+            self.assertEqual([r['thinking_chars'] for r in records], [6] * 6)
             self.assertTrue(all(r['complete'] for r in records))

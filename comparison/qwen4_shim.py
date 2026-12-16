@@ -21,7 +21,7 @@ NUM_CTX = 65536
 
 def route(runtime, model):
     """Route approved thinking models; retain the resolved provider identity."""
-    return dict(runtime, base_url=BASE_URL) if model in (MODEL, 'inkling-2-mini') else runtime
+    return dict(runtime, base_url=BASE_URL) if model in (MODEL, 'inkling-2-mini', 'qwen3.8-flash-next:125b-mlx') else runtime
 
 
 def thinking(value):
