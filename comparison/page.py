@@ -896,7 +896,10 @@ def render():
         out.append('</table>')
     out.append(_timing_table(state, runs))
     final_cells = latest.get('scored', {}).get('cells', [])
-    if final_cells and all(c['status'] in ('pass', 'model_failure') for c in final_cells):
+    from . import publish_round
+    if publish_round.SHIM_DATA.exists():
+        out.append(publish_round.shim_html(publish_round.shim_data()))
+    elif final_cells and all(c['status'] in ('pass', 'model_failure') for c in final_cells):
         final_setups = {}
         for cell in final_cells:
             final_setups.update(_load(cell['source'] / 'setups.json'))
